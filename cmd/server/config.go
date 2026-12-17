@@ -757,6 +757,9 @@ type Config struct {
 		CacheLowRate float64 `json:"cache_low_rate"`
 	} `json:"budget"`
 
+	// HostedProbe 托管工具探测保护（fork 扩展，见 hosted_probe.go）。
+	HostedProbe hostedProbeConfig `json:"hosted_probe"`
+
 	// 解析后
 	SoftRateDur            time.Duration `json:"-"`
 	SoftRateMaxDur         time.Duration `json:"-"`
@@ -992,6 +995,7 @@ func Default() *Config {
 	c.Server.MaxPayloadBytes = 64 << 20
 	c.Upstream.RestrictionHoldSeconds = 1800
 	applyRestrictionDefaults(c)
+	c.HostedProbe = defaultHostedProbe()
 	c.Panel.PackageDetailLimit = 5
 	c.Update.AutoTime = "04:00"
 	// 账号目录热重载（issue #199）：默认 10s 轮询、连续 2 次确认才删。
@@ -1749,6 +1753,9 @@ func (c *Config) normalize() error {
 		c.SessionSticky.MaxMessages = 0
 	}
 	if err := c.validateSessionBalance(); err != nil {
+		return err
+	}
+	if err := c.validateHostedProbe(); err != nil {
 		return err
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。

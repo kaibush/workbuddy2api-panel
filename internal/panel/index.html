@@ -2064,6 +2064,48 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
     </section>
 
     <section class="view" id="view-config" hidden>
+      <!-- Fork 扩展：托管工具探测保护。放在 cfgForm 之外、用 id 取值，不进 CFG_MAP。 -->
+      <div class="box" id="hostedProbeBox">
+        <header>
+          <h3>托管工具探测保护（web_search） <span class="hint">热生效，无需重启</span></h3>
+          <span class="grow"></span>
+          <button type="button" class="xs" id="btnHostedProbeRecommended">一键推荐</button>
+          <button type="button" class="xs" id="btnHostedProbeDefault">恢复原版默认</button>
+          <button type="button" class="xs primary" id="btnHostedProbeSave">保存并立即生效</button>
+        </header>
+        <div class="pad">
+          <div class="grid2">
+            <label class="fld"><span class="lb">托管 web_search</span>
+              <select id="hostedProbeWebSearch">
+                <option value="true">开启 — 网关代为联网检索</option>
+                <option value="false">关闭 — 不做探测，直接进入对话</option>
+              </select>
+              <span class="hint">关闭后声明 web_search 的请求不再多打一轮探测，首包最快</span></label>
+            <label class="fld"><span class="lb">探测超时（秒）</span>
+              <input id="hostedProbeTimeout" type="number" min="0" max="600" step="1" placeholder="20">
+              <span class="hint">单轮探测超过即放弃联网、按普通对话继续（0 = 不限，原版行为）</span></label>
+            <label class="fld"><span class="lb">探测思考档位</span>
+              <select id="hostedProbeEffort">
+                <option value="">沿用请求档位（原版行为）</option>
+                <option value="minimal">minimal</option>
+                <option value="low">low（推荐）</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+              <span class="hint">探测只需判断要不要联网，低档位更快；不影响正式回答的档位</span></label>
+            <label class="fld"><span class="lb">探测提前结束</span>
+              <select id="hostedProbeEarlyStop">
+                <option value="true">开启（推荐）</option>
+                <option value="false">关闭（原版行为）</option>
+              </select>
+              <span class="hint">模型已开始写正文或调用其它工具时立即结束探测，不再等整轮生成完</span></label>
+          </div>
+          <div class="note" id="hostedProbeHint" role="status"></div>
+          <div class="hint">客户端声明 web_search（Codex、Claude Code 等）时，网关在回出首字节前会先同步跑一轮探测。探测轮生成过长会让首包超过 CDN 的 100 秒限制（Cloudflare 524），客户端随后整轮重试。</div>
+        </div>
+      </div>
       <form id="cfgForm">
         <span class="vtabs" id="cfgRealmTabs">
           <button type="button" data-realm="all" class="on">全部</button>

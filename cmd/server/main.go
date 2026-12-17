@@ -701,6 +701,7 @@ func main() {
 	}
 	// MCP serverInfo.version 与面板 /status 用同一个版本串（本地构建是 dev）。
 	server.BuildVersion = appVersion
+	applyHostedProbePolicy(cfg)
 	restrictionPolicy := restrictionPolicyOf(cfg)
 	log.Printf("[server] 11140 restriction policy: hold=%ds window=%s min=%d div=%d base=%s max=%s calm_reset=%s (0 disables hold/scale/reset)",
 		cfg.Upstream.RestrictionHoldSeconds, restrictionPolicy.WaveWindow, restrictionPolicy.WaveMin,
@@ -1306,6 +1307,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		gw.SetBudgetGuards(newCfg.Budget.BurstCreditLimit, newCfg.Budget.CacheLowRate)
 		gw.SetSessionPolicy(sessionPolicyOf(newCfg))
 	}
+	applyHostedProbePolicy(newCfg)
 
 	return restartRequiredFields(baseline, newCfg), nil
 }

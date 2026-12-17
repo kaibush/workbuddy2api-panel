@@ -77,6 +77,9 @@ func toolProbeFunction(name string) map[string]any {
 // 搜索、检索全部失败），调用方按普通对话继续；prelude 是给 Anthropic 客户端回报的
 // server_tool_use / web_search_tool_result 块（Responses 侧暂不合成等价 output item）。
 func (h *Handler) searchAugment(ctx context.Context, chat []byte, tool serverSearchTool) ([]byte, []any) {
+	if hostedWebSearchOff() {
+		return nil, nil
+	}
 	var obj map[string]any
 	if err := json.Unmarshal(chat, &obj); err != nil {
 		return nil, nil
@@ -166,6 +169,7 @@ func (h *Handler) hostedProbe(ctx context.Context, obj map[string]any, msgs []an
 			probe[k] = v
 		}
 	}
+	tuneHostedProbe(probe)
 	pb, err := json.Marshal(probe)
 	if err != nil {
 		return nil, nil, realm, bare, err
@@ -295,6 +299,8 @@ func anySlice(v any) []any {
 // probeOnce 一次非流式探测（托管工具探测轮共用）：上游只认流式，故按 SSE 聚合成整条响应后取
 // choices[0].message（与 /v1/chat/completions 的 stream:false 同径）。
 func (h *Handler) probeOnce(ctx context.Context, realm, model string, body []byte) (map[string]any, error) {
+	ctx, cancel := hostedProbeGuard(ctx)
+	defer cancel()
 	tried := map[string]bool{}
 	var lastErr error
 	for i := 0; i < webSearchPickTries; i++ {
@@ -318,7 +324,7 @@ func (h *Handler) probeOnce(ctx context.Context, realm, model string, body []byt
 			}
 			continue
 		}
-		obj, aerr := upstream.Aggregate(rc)
+		obj, aerr := probeAggregate(ctx, rc)
 		_ = rc.Close()
 		if aerr != nil {
 			lastErr = aerr
