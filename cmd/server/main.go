@@ -689,6 +689,10 @@ func main() {
 	}
 	// MCP serverInfo.version 与面板 /status 用同一个版本串（本地构建是 dev）。
 	server.BuildVersion = appVersion
+	restrictionPolicy := restrictionPolicyOf(cfg)
+	log.Printf("[server] 11140 restriction policy: hold=%ds window=%s min=%d div=%d base=%s max=%s calm_reset=%s (0 disables hold/scale/reset)",
+		cfg.Upstream.RestrictionHoldSeconds, restrictionPolicy.WaveWindow, restrictionPolicy.WaveMin,
+		cfg.Upstream.RestrictionWaveDiv, restrictionPolicy.HoldBase, restrictionPolicy.HoldMax, restrictionPolicy.CalmReset)
 	gw = server.NewHandler(server.Config{
 		Pool:              p,
 		Upstream:          up,
@@ -737,8 +741,9 @@ func main() {
 		// 入站请求体 OOM 护栏 + 11140 连坐暂停（两处都只在启动时读，改完需重启）。
 		MaxPayloadBytes: cfg.Server.MaxPayloadBytes,
 		// 大请求体图片整形（默认关闭；WB2A_SHAPE_MAX_BYTES 开启）。
-		Shape:           server.ShapeOptionsFromEnv(),
-		RestrictionHold: time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
+		Shape:             server.ShapeOptionsFromEnv(),
+		RestrictionHold:   time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
+		RestrictionPolicy: restrictionPolicy,
 		// 等上游首帧期间的 SSE 注释帧间隔（server.head_keepalive，缺省 1.5s）。
 		HeadKeepalive: cfg.HeadKeepaliveDur,
 		// 伪流式：先聚合再合成 SSE，流内断流/空完成可换号（server.pseudo_stream，缺省关）。
@@ -1329,6 +1334,10 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstream.device_token", current.Upstream.DeviceToken, next.Upstream.DeviceToken)
 	changed("upstream.device_token_file", current.Upstream.DeviceTokenFile, next.Upstream.DeviceTokenFile)
 	changed("upstream.passthrough_ip", current.Upstream.PassthroughIP, next.Upstream.PassthroughIP)
+	currentRestriction, nextRestriction := current.restrictionEnvFields(), next.restrictionEnvFields()
+	for i, field := range currentRestriction {
+		changed(field.path, *field.value, *nextRestriction[i].value)
+	}
 	changed("features.three_d_auto_token", current.Features.ThreeDAutoToken, next.Features.ThreeDAutoToken)
 	// cn.chat_base / cn.billing_base / cn.billing_fallback 同样只在装配期写进上游
 	// client（请求路径并发读取，不做热改）。

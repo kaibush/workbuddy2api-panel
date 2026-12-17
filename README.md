@@ -589,7 +589,7 @@ DMG 未公证，首次打开需要右键 →「打开」。
 | **models.dev 形状能力声明** | 上一条之外，`/v1/models` 每条再**追加**一组 models.dev 词表字段，给只认这套词的客户端（magpie 等）读：`modalities`（`input` 按 `supports_images` 给 `["text"]` 或 `["text","image"]`；`output` 对话模型恒 `["text"]`、出图模型 `["image"]`）、`limit`（`context`/`output` 直接搬同一轮的 `context_length`/`max_output_tokens`，缺哪个省哪个，**不拿 1M/131072 兜底**）、`tool_call`、`reasoning`、`reasoning_options`（档位取 `reasoning_supported_efforts` 去掉 `off`；有 `off` 或 `can_disable_thinking` 时补 `{"type":"toggle"}`）。**纯追加**：既有键一个字节都不改（`cn:` 前缀、`object`、`created`、`owned_by` 照旧），无数据源的字段（`cost`/`attachment`/`structured_output`/`knowledge`/`release_date`）一律不写——客户端按「字段在不在」判能力，编造比缺失更糟。另加 `supported_reasoning_levels`（`[{"effort":"low"},…]`）：**这是本组里唯一不属于 models.dev 词表的键**，因为 magpie 解析厂商列表时只认它（`internal/catalog/live.go:704` 的 `liveModel.Levels`），「关闭思考」按其 `EffortRank` 写成 `none` 而不是 `off`，出图与无档位模型整键不写。不认这些键的客户端按 JSON 惯例忽略。面板自己的 `/panel/api/models` 不受影响，仍是网关形状 |
 | **安全加固** | 常量时间密钥比较（`internal/httpauth`）、CSP 与安全响应头、UID 白名单防路径穿越、前端属性转义修复 |
 | **入站请求体上限（OOM 护栏）** | `server.max_payload_bytes`（默认 64 MiB，允许 8–512 MiB）：读体是 `io.ReadAll` 无界的，一次几百 MB 的上传就能把网关连同伴生面板一起 OOM。超限**先排空有限字节再回** `413 payload_too_large`（不排空则 net/http 关连接，客户端只看到 connection reset）；OpenAI / Anthropic 两种入口各回各自形状。上限刻意远高于真实会话（多图长会话实测几 MB 量级），**不做大请求预拦截**——8 MiB 那种紧上限曾因多图长会话被移除 |
-| **11140 风控连坐保护** | 11140 的两种形态都认（英文 `request illegal` / 中文「账号存在异常行为，已被限制使用」与 `unusual activity`；**code + 文案必须同时成立**，否则会把同 code 的模型级限流误判成账号终态）。命中**就地停手、不换号**——原来的「禁用该号 + 立刻换下一个」会让一个请求顺着轮转把整池账号逐个送进风控；同一 15 分钟窗内 ≥2 个不同账号被限制 → 全池暂停派发 `upstream.restriction_hold_seconds`（默认 1800s；0 = 只停手不暂停），期间 `503 account_restricted_hold` + `Retry-After` |
+| **11140 风控连坐保护** | 识别 code 11140 + `request illegal` /「账号存在异常行为」/ `unusual activity`，命中就地停手、不换号。按 cn/global 分别统计不同账号；默认 15 分钟内达到 `max(2, 当前可用号数/10)` 时暂停该域，首次 30 秒、连续翻倍至 10 分钟，并受 `upstream.restriction_hold_seconds` 总上限约束。全部阈值与退避参数可配置，见 [11140 熔断配置](#11140-熔断配置)；期间返回 `503 account_restricted_hold` + `Retry-After` |
 | **领养前置修复** | 上游 `travelAdopt` 缺 report 前置导致领养恒失败于 `first_buddy task not completed yet`；本分支修正后实测 +300 到账（3/3 账号） |
 | **原生工具调用标记还原** | 上游（DeepSeek 系）的工具调用原生语法是带全角竖线的标记文本，**仅在请求声明了 `tools` 时**才被上游解析成结构化 `tool_calls`。实测 `tools` 声明在中转环节（Responses → chat/completions 等）丢失是常态，此时模型仍想调工具，标记就以纯文本落进 `content`——Codex 这类只执行结构化 `function_call` 的客户端会把它当普通正文写进会话历史，回合直接结束、工具一次都没跑。网关在出站响应里识别并还原成 `tool_calls`（流式与非流式都覆盖，见下文） |
 | **零输出守卫** | 上游「收下请求却零输出」（HTTP 200 + `finish_reason=length` + 正文/思考/工具全空，典型成因：输入越过模型**真实**窗口，声明的 `context_length` 被虚报）此前被当成一次成功：客户端拿到空正文，网关零日志零计数，下一次照旧挑同一个号撞同一面墙。现在流式在**写出第一个字节之前**判出来（首帧否决窗口延长到首个**可见输出**帧，role 帧不提交响应头）→ 换号重发一次，客户端完全无痕；非流式在聚合体上判定，同样重发一次。全池都撞则如实回 `502 zero_output_length` + 可行动 hint（缩短输入 / 调大 `max_tokens`），**不罚账号、不冷却**（这是请求形态问题，不是账号健康问题） |
@@ -605,3 +605,44 @@ DMG 未公证，首次打开需要右键 →「打开」。
 | **嵌入端点（实验）** | `POST /v1/embeddings`：OpenAI 兼容嵌入，默认关闭（`features.embeddings_enabled`）。上游 `POST /v2/embeddings` 与对话是两套注册表，实测只有 `bge-m3`（1024 维）；`11351` 映射成 404 `model_not_found`，回程补 `object`/`index`，条数不符 502。关闭时回 403 `embeddings_disabled`。单条 `input` 上限约 8192 token（bge-m3 `max_position_embeddings`）：超了上游回 11353/TEI 413，本端回 400 `input_too_large` 且不换号；只限单条，没有单独的条数/总量上限（仍受 8 MiB 请求体上限约束），别按字符数截断 |
 | **补签卡每轮上限** | `schedule.makeup_cards_per_round`（默认 `0` = 不限，保持既有行为）。补签会改账号历史，保守部署设 `1` 即每轮只补一张，剩余漏签下一轮继续；面板保存后热生效 |
 
+## 11140 熔断配置
+
+适用于上游返回 code `11140`，且错误文案为 `request illegal`、`账号存在异常行为` 或 `unusual activity` 的账号限制。命中时禁用该账号并停止本请求换号；普通模型限流和内容审核不会计入此熔断。
+
+配置位于 `config.json` 的 `upstream` 对象。省略新字段时保持官方原有默认值。环境变量优先于文件，修改后需重启服务。不可解析的整数环境变量沿用现有配置解析习惯：忽略且不列入面板的环境托管字段；负值等范围错误会阻止启动。
+
+| 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `restriction_hold_seconds` | 1800 | 域级暂停总上限；0 关闭暂停，仍保留命中即停手 |
+| `restriction_wave_window_seconds` | 900 | 统计不同受限账号的窗口，必须大于 0 |
+| `restriction_wave_min` | 2 | 触发阈值下限，必须至少为 1 |
+| `restriction_wave_div` | 10 | 缩放除数；0 关闭缩放，固定使用 wave_min |
+| `restriction_hold_base_seconds` | 30 | 首次暂停时长，必须大于 0 |
+| `restriction_hold_max_seconds` | 600 | 退避上限，必须不小于首次暂停时长 |
+| `restriction_calm_reset_seconds` | 1800 | 无新限制这么久后重置连续触发次数；0 关闭自动重置 |
+
+秒数字段必须能安全转换为 Go `time.Duration`。阈值为 `max(wave_min, healthy / wave_div)`，整数除法向下取整；关闭缩放或无法获得池规模时使用固定下限。暂停按 `base × 2^(连续触发次数−1)` 递增，再取 `hold_max` 和 `hold_seconds` 中较小的上限。将 base 和 max 设为相同值即可使用固定暂停时长。
+
+对应环境变量为字段名的大写形式加 `WB2A_` 前缀，例如 `WB2A_RESTRICTION_WAVE_MIN=3`、`WB2A_RESTRICTION_WAVE_DIV=0`。七个字段全部支持环境变量，并在面板配置 API 的环境托管字段中体现。
+
+百号池可在现有 upstream 对象中合并以下配置：
+
+```json
+{
+  "upstream": {
+    "restriction_hold_seconds": 1800,
+    "restriction_wave_window_seconds": 900,
+    "restriction_wave_min": 3,
+    "restriction_wave_div": 0,
+    "restriction_hold_base_seconds": 300,
+    "restriction_hold_max_seconds": 1800,
+    "restriction_calm_reset_seconds": 1800
+  }
+}
+```
+
+效果：同一域 15 分钟内累计 3 个不同账号受限就暂停，连续触发按 5 → 10 → 20 → 30 分钟退避。同号重复限制不重复计数，cn/global 各自独立。暂停期间返回 503 和剩余秒数的 Retry-After，客户端应遵守该值。暂停前已发出的请求仍可能受限；这些在途失败不会重新计数或缩短当前暂停，因此阈值不是最大封号数的保证。
+
+面板「立即解除暂停」可清空暂停与连坐计数，后续从首次时长重来。自动恢复继续沿用原有逻辑；暂停状态只存于内存，重启会清空。
+
+本 fork 的镜像由 `.github/workflows/docker-ghcr.yml` 发布至 `ghcr.io/kaibush/workbuddy2api-panel`，包含 `latest`、`main` 和 `sha-<短提交号>`，支持 amd64/arm64。推送 main 触发测试和构建；部署推荐使用具体 sha 标签。只调整这些配置数值无需再次编译，但需要重启进程。

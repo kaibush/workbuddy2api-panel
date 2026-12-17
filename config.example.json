@@ -103,7 +103,13 @@
     "passthrough_ip": false,
     "dump_dir": "",
     "dump_max_bytes": 0,
-    "restriction_hold_seconds": 1800
+    "restriction_hold_seconds": 1800,
+    "restriction_wave_window_seconds": 900,
+    "restriction_wave_min": 2,
+    "restriction_wave_div": 10,
+    "restriction_hold_base_seconds": 30,
+    "restriction_hold_max_seconds": 600,
+    "restriction_calm_reset_seconds": 1800
   },
   "features": {
     "sanitize_blacklist_fingerprints": true,

@@ -172,9 +172,11 @@ type Config struct {
 	// Shape 大请求体图片整形（去重/限量/按预算丢最旧，见 shape.go）。
 	// 零值 = 关闭；启动时从 WB2A_SHAPE_* 读取（默认不设 = 完全维持现状）。
 	Shape ShapeOptions
-	// RestrictionHold 11140 风控连坐的全池暂停时长（upstream.restriction_hold_seconds，
+	// RestrictionHold 11140 风控连坐的域级暂停总上限（upstream.restriction_hold_seconds，
 	// 默认 1800s；0 = 只保留「命中即停手」）。见 restrict.go。启动时读取。
 	RestrictionHold time.Duration
+	// RestrictionPolicy 控制连坐阈值、统计窗口与退避。零值保持旧行为；启动时读取。
+	RestrictionPolicy RestrictionPolicy
 }
 
 // loadLive 返回当前运行期快照；Live 为 nil 时用静态字段合成。

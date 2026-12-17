@@ -2,7 +2,7 @@ services:
   wb2api:
     # 默认使用上游预编译镜像：docker compose pull && docker compose up -d --no-build。
     # latest 跟随 main；固定版本可用 :2026.11.1.905（镜像标签不带 v）。
-    image: ghcr.io/misakano7545/workbuddy2api-panel:latest
+    image: ghcr.io/kaibush/workbuddy2api-panel:latest
     # 源码构建：注释 image，取消下面 build 段的注释，
     # 再 git pull && docker compose up -d --build；两种方式二选一。
     # build:

@@ -349,12 +349,19 @@ type Config struct {
 		// 长会话把 tools 定义排在几百条 messages 之后，256 KB 常在中途截断，
 		// 排障时看不到工具声明（issue #44 的反馈）。0 = 用默认值。
 		DumpMaxBytes int `json:"dump_max_bytes"`
-		// RestrictionHoldSeconds 11140 风控连坐的全池暂停时长（秒），缺省 1800。
-		// 上游把「账号存在异常行为」判在设备/出口上：一个请求顺着换号打下去会把
-		// 一串账号送进风控。命中 11140 网关一律就地停手（不换号）；同一 15 分钟窗
-		// 内出现 2 个不同账号被限制时，再全池暂停这么久（期间 503 + Retry-After）。
-		// 0 = 关掉全池暂停，只保留「命中即停手」。改动需重启进程。
+		// RestrictionHoldSeconds 11140 域级暂停的总上限（秒），缺省 1800。
+		// 0 = 关闭域级暂停，只保留「命中即停手、不换号」。以下策略改动均需重启。
 		RestrictionHoldSeconds int `json:"restriction_hold_seconds"`
+		// 连坐统计窗口（秒），缺省 900；阈值 max(WaveMin, healthy/WaveDiv)。
+		RestrictionWaveWindowSeconds int `json:"restriction_wave_window_seconds"`
+		RestrictionWaveMin           int `json:"restriction_wave_min"`
+		// 0 = 关闭池规模缩放，固定使用 WaveMin；缺省 10。
+		RestrictionWaveDiv int `json:"restriction_wave_div"`
+		// 暂停从 Base 开始指数退避至 Max，再受 HoldSeconds 截断；缺省 30 / 600。
+		RestrictionHoldBaseSeconds int `json:"restriction_hold_base_seconds"`
+		RestrictionHoldMaxSeconds  int `json:"restriction_hold_max_seconds"`
+		// 无新账号限制达到此秒数后重置退避；缺省 1800，0 = 不自动重置。
+		RestrictionCalmResetSeconds int `json:"restriction_calm_reset_seconds"`
 	} `json:"upstream"`
 
 	Features struct {
@@ -980,6 +987,12 @@ func Default() *Config {
 	c.Server.ShutdownTimeout = "30s"
 	c.Server.MaxPayloadBytes = 64 << 20
 	c.Upstream.RestrictionHoldSeconds = 1800
+	c.Upstream.RestrictionWaveWindowSeconds = 900
+	c.Upstream.RestrictionWaveMin = 2
+	c.Upstream.RestrictionWaveDiv = 10
+	c.Upstream.RestrictionHoldBaseSeconds = 30
+	c.Upstream.RestrictionHoldMaxSeconds = 600
+	c.Upstream.RestrictionCalmResetSeconds = 1800
 	c.Panel.PackageDetailLimit = 5
 	c.Update.AutoTime = "04:00"
 	// 账号目录热重载（issue #199）：默认 10s 轮询、连续 2 次确认才删。
@@ -1264,6 +1277,7 @@ func WriteDefault(path string) (string, error) {
 }
 
 func applyEnv(c *Config) {
+	applyRestrictionEnv(c)
 	if v := os.Getenv("WB2A_LISTEN"); v != "" {
 		c.Listen = v
 	}
@@ -1482,7 +1496,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		}
 		out = append(out, field.path)
 	}
-	return out
+	return append(out, c.restrictionEnvironmentManagedFields()...)
 }
 
 // splitCSV 逗号分隔 → 去空白、丢空项（WB2A_DNS 用）。
@@ -1651,9 +1665,8 @@ func (c *Config) normalize() error {
 	if c.Server.MaxPayloadBytes < 8<<20 || c.Server.MaxPayloadBytes > 512<<20 {
 		return fmt.Errorf("server.max_payload_bytes: %d 超出允许范围 8–512 MiB", c.Server.MaxPayloadBytes)
 	}
-	// 11140 连坐暂停时长：0 = 关闭（只保留命中即停手），负值无意义。
-	if c.Upstream.RestrictionHoldSeconds < 0 {
-		return fmt.Errorf("upstream.restriction_hold_seconds: 负值 %d 无意义（0 = 关闭）", c.Upstream.RestrictionHoldSeconds)
+	if err := c.validateRestrictionPolicy(); err != nil {
+		return err
 	}
 	if c.SoftRateDur, err = time.ParseDuration(c.Cooldown.SoftRate); err != nil {
 		return fmt.Errorf("cooldown.soft_rate: %w", err)
