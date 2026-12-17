@@ -196,11 +196,14 @@ func main() {
 	}
 	if cfg.SessionSticky.Enabled {
 		sessRouter = session.New(session.Config{
-			TTL:          cfg.SessionTTL,
-			GCInterval:   cfg.SessionGCInterval,
-			HistoryDepth: cfg.SessionSticky.HistoryDepth,
-			Store:        store,
-			Available:    p.AvailableUIDs,
+			TTL:            cfg.SessionTTL,
+			GCInterval:     cfg.SessionGCInterval,
+			HistoryDepth:   cfg.SessionSticky.HistoryDepth,
+			AssignStrategy: cfg.SessionSticky.AssignStrategy,
+			ActiveWindow:   cfg.SessionActiveWindow,
+			SoftCapRatio:   cfg.SessionSticky.SoftCapRatio,
+			Store:          store,
+			Available:      p.AvailableUIDs,
 			// realm 感知闭包：带前缀模型名按 realm 过滤可用账号（跨 realm 不泄漏）；
 			// 裸名走 cn（现状零回归）。闭包内部 resolveModel 剥前缀，再按 realm 过滤。
 			AvailableForModel: realmAwareAvailableForModel(p),
@@ -291,6 +294,9 @@ func main() {
 	// 出口画像（国家 / 住宅或机房 / ISP）：缺省关闭，打开后随健康探测经该代理顺手查，不参与选号。
 	proxies.SetExitLookup(cfg.Features.ProxyExitLookup)
 	up.ProxyPool = proxies
+	if sessRouter != nil {
+		sessRouter.SetLoadForModel(realmAwareLoadForModel(p, proxies))
+	}
 	up.SanitizeFingerprints.Store(cfg.Features.SanitizeBlacklistFingerprints)
 	up.SanitizeBrandScope.Store(cfg.Features.SanitizeBrandScope)
 	upstream.SetRedact(cfg.Features.RedactEnabled, cfg.Features.RedactWords, cfg.Features.RedactAllow)
@@ -1298,6 +1304,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 			newCfg.Upstream.RestrictionWaveDiv, restrictionPolicy.HoldBase, restrictionPolicy.HoldMax, restrictionPolicy.CalmReset)
 		gw.SetBudgetLimit(newCfg.Budget.DailyCreditLimit)
 		gw.SetBudgetGuards(newCfg.Budget.BurstCreditLimit, newCfg.Budget.CacheLowRate)
+		gw.SetSessionPolicy(sessionPolicyOf(newCfg))
 	}
 
 	return restartRequiredFields(baseline, newCfg), nil
@@ -1360,7 +1367,6 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstash.url", current.Upstash.URL, next.Upstash.URL)
 	changed("upstash.token", current.Upstash.Token, next.Upstash.Token)
 	changed("session_sticky.enabled", current.SessionSticky.Enabled, next.SessionSticky.Enabled)
-	changed("session_sticky.ttl", current.SessionTTL, next.SessionTTL)
 	changed("session_sticky.gc_interval", current.SessionGCInterval, next.SessionGCInterval)
 	// 这两项只在装配期读取（session.New / NewHandler），热更新不会生效，必须提示重启。
 	changed("session_sticky.history_depth", current.SessionSticky.HistoryDepth, next.SessionSticky.HistoryDepth)

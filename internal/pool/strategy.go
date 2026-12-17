@@ -23,6 +23,8 @@ import (
 const (
 	// StrategyWeighted 加权随机（缺省，既有行为）。
 	StrategyWeighted = "weighted"
+	// StrategyLeastLoaded 最少负载：全候选按在途占比、窗口用量、最久未用选号。
+	StrategyLeastLoaded = "least_loaded"
 	// StrategyRoundRobin 轮询：每次请求换下一个号（按 UID 排序后的环）。
 	StrategyRoundRobin = "round_robin"
 	// StrategySequentialExhaust 顺序耗尽：当前号一直用到不可用（冷却/在途满/被
@@ -38,6 +40,8 @@ const (
 // 策略静默失效为加权随机：切了配置却完全没生效，而且没有任何报错）。
 func NormalizeStrategy(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StrategyLeastLoaded, "least-loaded", "leastloaded", "ll":
+		return StrategyLeastLoaded
 	case StrategyRoundRobin, "rr", "round-robin", "roundrobin":
 		return StrategyRoundRobin
 	case StrategySequentialExhaust, "sequential_exhaust", "seq", "exhaust", "sequentialexhaust":
@@ -98,8 +102,8 @@ func (p *Pool) pickRoundRobinLocked(order []*entry, key string) *entry {
 	next := 0
 	if cur.UID != "" {
 		for i, e := range order {
-			if e.a.UID == cur.UID {
-				next = (i + 1) % len(order)
+			if e.a.UID > cur.UID {
+				next = i
 				break
 			}
 		}
@@ -156,6 +160,8 @@ func (p *Pool) pickByStrategyLocked(cands []*entry, reqModel, realm string, now 
 	key := scheduleKey(realm, reqModel)
 	var selected *entry
 	switch p.strategy {
+	case StrategyLeastLoaded:
+		return p.pickLeastLoadedLocked(order, reqModel, now)
 	case StrategyRoundRobin:
 		selected = p.pickRoundRobinLocked(order, key)
 	case StrategySequentialExhaust:

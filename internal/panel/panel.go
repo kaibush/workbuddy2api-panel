@@ -362,6 +362,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/restriction/release", p.restrictionRelease)
 	// 账号分组标签（issue #159）：纯管理维度，落 state.json，供面板按组筛选与组内批量。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/group", p.accountGroup)
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/detail", p.accountDetail)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remark", p.accountRemark)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.accountCheckin)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.accountBalance)
@@ -1272,15 +1273,6 @@ func (p *Panel) accountResume(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("panel: resume uid=%s（恢复参与选号）", uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// restrictionStatus 返回当前生效的 11140 连坐策略与 cn/global 状态。
-func (p *Panel) restrictionStatus(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.RestrictionStatus == nil {
-		writeErr(w, http.StatusNotImplemented, "restriction status unavailable")
-		return
-	}
-	writeJSON(w, http.StatusOK, p.cfg.RestrictionStatus())
 }
 
 // restrictionRelease 立即解除 11140 风控连坐的域级暂停（人工判断「这一波过去了」）。

@@ -1024,6 +1024,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		CheckinDone:          e.lastCheckinDay == cst.Day(now),
 		TokenUsage:           e.tokenUsage,
 		LastSuccessTime:      e.lastSuccess,
+		ImportedAt:           e.importedAt,
 		LastErrTime:          e.lastErr,
 		Until:                e.until,
 		SoftStreak:           e.softStreak,

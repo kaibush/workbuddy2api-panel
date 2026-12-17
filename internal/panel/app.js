@@ -675,6 +675,17 @@ function renderAccounts(list) {
   if (accStateFilter) {
     filtered = filtered.filter(s => accStateOf(s) === accStateFilter);
   }
+  const impOrder = (typeof accImportSort === 'string' && accImportSort === 'asc') ? 1 : -1;
+  filtered = filtered.slice().sort((a, b) => {
+    const ta = a.imported_at && !String(a.imported_at).startsWith('0001-') ? Date.parse(a.imported_at) : 0;
+    const tb = b.imported_at && !String(b.imported_at).startsWith('0001-') ? Date.parse(b.imported_at) : 0;
+    const va = Number.isFinite(ta) ? ta : 0;
+    const vb = Number.isFinite(tb) ? tb : 0;
+    if (va === vb) return 0;
+    if (!va) return 1;
+    if (!vb) return -1;
+    return (va - vb) * impOrder;
+  });
   lastVisibleAccounts = filtered;
   // 组内批量只在「筛到某一组」时才露出来：全部分组下这几个按钮等于第二个「全部签到」，
   // 白占位还容易点错作用域。
@@ -684,15 +695,15 @@ function renderAccounts(list) {
 
   if (!filtered.length) {
     if (!total) {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>');
     } else if (accGroupFilter) {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">分组「' + esc(accGroupFilter) + '」下没有账号</div>在「备注」里给账号填上分组后就会出现在这里</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">分组「' + esc(accGroupFilter) + '」下没有账号</div>在「备注」里给账号填上分组后就会出现在这里</div></td></tr>');
     } else if (accStateFilter) {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">当前筛选下没有该鉴权状态的账号</div>换个状态或点「全部状态」看看</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">当前筛选下没有该鉴权状态的账号</div>换个状态或点「全部状态」看看</div></td></tr>');
     } else if (accRealmFilter === 'cn') {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">暂无国内版账号</div>当前账号池内均为国际版账号（共 ' + globalCnt + ' 个）</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">暂无国内版账号</div>当前账号池内均为国际版账号（共 ' + globalCnt + ' 个）</div></td></tr>');
     } else if (accRealmFilter === 'global') {
-      setHTML(tb, '<tr><td colspan="10"><div class="empty"><div class="big">暂无国际版账号</div>当前账号池内均为国内版账号（共 ' + cnCnt + ' 个）</div></td></tr>');
+      setHTML(tb, '<tr><td colspan="11"><div class="empty"><div class="big">暂无国际版账号</div>当前账号池内均为国内版账号（共 ' + cnCnt + ' 个）</div></td></tr>');
     }
     return;
   }
@@ -811,12 +822,18 @@ function renderAccounts(list) {
       (s.enterprise ? ' <span class="realm-tag">企业版</span>' : '') +
       (s.api_key ? ' <span class="realm-tag">API Key</span>' : '');
     const picked = accSel.has(String(s.uid));
+    const impDate = s.imported_at && !String(s.imported_at).startsWith('0001-') ? new Date(s.imported_at) : null;
+    const impOk = impDate && !Number.isNaN(impDate.getTime());
+    const pad2 = n => String(n).padStart(2, '0');
+    const impShort = impOk ? (impDate.getFullYear() + '-' + pad2(impDate.getMonth() + 1) + '-' + pad2(impDate.getDate())) : '—';
+    const impFull = impOk ? (impShort + ' ' + pad2(impDate.getHours()) + ':' + pad2(impDate.getMinutes())) : '未知';
     return '<tr class="' + cls + (picked ? ' sel-on' : '') + '" title="uid: ' + esc(s.uid) + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="sel"><input type="checkbox" data-acc-sel="' + esc(s.uid) + '"' +
         (picked ? ' checked' : '') + ' aria-label="选择 ' +
         esc(s.nickname || String(s.uid || '').slice(0, 8)) + '"></td>' +
-      '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
+      '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags +
+        '<button type="button" class="acc-detail-btn" data-a="detail" data-u="' + esc(s.uid) + '" title="查看注册邮箱、授权来源与导入时间">详情</button></div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
@@ -828,6 +845,7 @@ function renderAccounts(list) {
         '<span class="usage-item usage-rate"><b>' + rate + '</b></span>' +
       '</span></td>' +
       '<td class="num" style="color:var(--ink-3)">' + ago(s.last_success) + '</td>' +
+      '<td class="num" style="color:var(--ink-3)" title="导入时间：' + esc(impFull) + '">' + esc(impShort) + '</td>' +
       '<td class="acts"><div class="acts-inner' + (anyFrozen ? ' with-probe' : '') + '">' + [
         // 无个人成长体系的账号（企业版 / 静态 API Key）不渲染「签到」「任务」：前者
         // 上游 400「企业账号不支持该操作」，后者 403 growth-only；只留「额度」，点它走
@@ -1263,6 +1281,7 @@ $('accBody').addEventListener('click', async ev => {
   const u = b.dataset.u, a = b.dataset.a;
   // 行内「备注」打开编辑器（备注 / 分组都存服务端，保存时才提交改动行）：提前返回，
   // 跳过下面的 disable 与 confirm。
+  if (a === 'detail') { openAccountDetail(u); return; }
   if (a === 'remark') { openRemarks(u); return; }
   if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
   if (a === 'disable' && !confirm('禁用后该账号不再参与选号（保号任务默认也跳过），需手动解冻才能恢复。若只是想临时让位、仍要保号，请改用「暂停选号」。确认禁用？')) return;
@@ -2498,7 +2517,11 @@ const CFG_MAP = {
   quota_scan_batch: ['pool', 'quota_scan_batch'],
   quota_scan_max_fails: ['pool', 'quota_scan_max_fails'],
   quota_scan_models: ['pool', 'quota_scan_models'],
+  selection_strategy: ['pool', 'selection_strategy'],
   ttl: ['session_sticky', 'ttl'],
+  session_assign_strategy: ['session_sticky', 'assign_strategy'],
+  session_active_window: ['session_sticky', 'active_window'],
+  session_soft_cap_ratio: ['session_sticky', 'soft_cap_ratio'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'],
@@ -2661,7 +2684,7 @@ function collectConfig() {
    出站节拍三个字段的默认值就是 "0"。 */
 const DURATION_RE = /^(0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+)$/;
 const DURATION_FIELDS = ['soft_rate', 'soft_rate_max', 'breaker_cooldown', 'breaker_cooldown_max',
-  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'balance_window', 'expiring_soon', 'ttl',
+  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'balance_window', 'expiring_soon', 'ttl', 'session_active_window',
   'keepalive_refresh_window', 'min_dispatch_interval', 'min_dispatch_jitter', 'dispatch_max_wait'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {
@@ -6864,30 +6887,6 @@ for (const [id, realm] of [['proxyRealmCn', 'cn'], ['proxyRealmGlobal', 'global'
     await loadProxies(true);
   };
 }
-async function runProxyBalance(dryRun) {
-  const preview = $('proxyBalancePreview'), apply = $('proxyBalanceApply'), out = $('proxyBalanceResult');
-  const body = { scope: $('proxyBalanceScope').value, strategy: $('proxyBalanceStrategy').value, dry_run: dryRun };
-  if (!dryRun && body.strategy === 'rebalance' && !confirm('全量均衡可能更换部分账号的固定出口。确定继续？')) return;
-  preview.disabled = apply.disabled = true;
-  try {
-    const r = await api('proxies/balance', { method: 'POST', body: JSON.stringify(body) });
-    const x = r.result || {};
-    const realms = Object.entries(x.realms || {}).map(([k, v]) => ({ cn: '国内版', global: '国际版', unknown: '未知域' }[k] || k) + ' ' + v).join('，') || '无';
-    out.textContent = (dryRun ? '预览' : '已应用') + '：' + x.accounts + ' 个账号 → ' + x.proxies + ' 个健康代理；变更 ' + x.changed + '，保留 ' + x.kept +
-      '；每个代理 ' + x.min_per_proxy + '–' + x.max_per_proxy + ' 个账号；' + realms +
-      (x.skipped_direct ? '；跳过直连 ' + x.skipped_direct : '') + (r.excluded ? '；排除禁用 ' + r.excluded : '') + '。';
-    if (!dryRun) {
-      toast('代理均衡分配已保存', 'ok');
-      await loadProxies(true);
-      if (typeof loadOverview === 'function') loadOverview(true);
-    }
-  } catch (e) {
-    out.textContent = (dryRun ? '预览' : '分配') + '失败：' + e.message;
-    toast(e.message, 'err');
-  } finally { preview.disabled = apply.disabled = false; }
-}
-$('proxyBalancePreview').onclick = () => runProxyBalance(true);
-$('proxyBalanceApply').onclick = () => runProxyBalance(false);
 // >>> modelrules-app
 /* ── 模型规则（黑/白名单） ────────────────────────────────────────────
    背景：贵模型只给少数账号用，其余账号只用便宜常用的——一个账号把额度打穿，
@@ -8584,7 +8583,275 @@ async function runQuotaScan() {
   }
 }
 
-/* 11140 风控熔断：配置写回 config.json，并由保存接口热替换网关里的策略。 */
+/* 一键解除 11140 风控连坐暂停（域级）。后端幂等：本来没暂停就回空 map。 */
+async function releaseRestriction() {
+  const btn = $('btnRestrictRelease'), note = $('restrictNote');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('restriction/release', { method: 'POST' });
+    const rel = r.released || {};
+    const names = { cn: '国内版', global: '国际版' };
+    const realms = Object.keys(rel);
+    if (note) note.textContent = realms.length
+      ? '已解除：' + realms.map(k => (names[k] || k) + '（原剩余 ' + rel[k] + '）').join('、')
+      : '当前没有域处于暂停';
+    if (typeof loadRestriction === 'function' && view === 'restriction') await loadRestriction(true);
+  } catch (e) {
+    if (note) note.textContent = '解除失败：' + (e.message || e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* 事件绑定放在本块末尾：前端测试会按函数边界切片跑 node 校验，
+   绑定写在别人切片里会引用到尚未定义的函数（实测 packages 用例 ReferenceError）。 */
+if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
+if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
+if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
+
+/* ── 客户端接入 ───────────────────────────────────────────────────── */
+/* 只向服务端要「路径 + 片段」，不写盘：面板可能在容器里，碰不到客户端机器。
+   密钥由服务端从当前生效配置里取，这里不落 localStorage、不进 URL。 */
+let acClients = [];
+
+async function loadAgentConfig() {
+  const note = $('acNote');
+  try {
+    if (!acClients.length) {
+      const d = await api('agent_config');
+      acClients = d.clients || [];
+      const sel = $('acClient');
+      if (sel && !sel.options.length) {
+        sel.innerHTML = acClients.map(c =>
+          '<option value="' + esc(c.id) + '">' + esc(c.label) + '（' + esc(c.protocol) + '）</option>'
+        ).join('');
+      }
+    }
+    await genAgentConfig();
+  } catch (e) {
+    if (note) note.textContent = '读取失败：' + (e.message || e);
+  }
+}
+
+async function genAgentConfig() {
+  const note = $('acNote');
+  const sel = $('acClient');
+  const client = sel ? sel.value : '';
+  if (!client) return;
+  let q = 'client=' + encodeURIComponent(client);
+  const base = $('acBase') ? $('acBase').value.trim() : '';
+  const model = $('acModel') ? $('acModel').value.trim() : '';
+  if (base) q += '&base_url=' + encodeURIComponent(base);
+  if (model) q += '&model=' + encodeURIComponent(model);
+  if (note) note.textContent = '生成中…';
+  try {
+    const d = await api('agent_config?' + q);
+    renderAgentConfig(d.result);
+    if (note) note.textContent = '';
+  } catch (e) {
+    if (note) note.textContent = '生成失败：' + (e.message || e);
+  }
+}
+
+function renderAgentConfig(res) {
+  const out = $('acOut');
+  if (!out) return;
+  if (!res) { out.innerHTML = ''; return; }
+  const files = (res.files || []).map((f, i) =>
+    '<div class="box"><header><h3>' + esc(f.path) + '</h3>' +
+    '<span class="note">' + esc(f.format) + ' · ' + esc(f.mode === 'merge' ? '并入现有文件' : f.mode) + '</span>' +
+    '<span class="grow"></span>' +
+    '<button type="button" class="xs" data-ac-copy="' + i + '">复制</button></header>' +
+    '<div class="pad"><pre class="ac-pre" id="acPre' + i + '">' + esc(f.content) + '</pre></div></div>'
+  ).join('');
+  const notes = (res.notes || []).map(n => '<li>' + esc(n) + '</li>').join('');
+  out.innerHTML =
+    '<div class="box"><header><h3>连接信息</h3><span class="grow"></span>' +
+    '<span class="note">' + esc(res.label || res.client) + '</span></header>' +
+    '<div class="pad">' +
+    '<div class="grid2">' +
+    '<label class="fld"><span class="lb">根地址（不带 /v1）</span>' +
+    '<input readonly value="' + esc(res.root_url) + '"></label>' +
+    '<label class="fld"><span class="lb">OpenAI 兼容地址</span>' +
+    '<input readonly value="' + esc(res.base_url) + '"></label>' +
+    '</div>' +
+    (res.key_included ? '' : '<div class="hint">网关未启用鉴权，片段里的密钥是占位符，可原样保留。</div>') +
+    (notes ? '<ul class="hint">' + notes + '</ul>' : '') +
+    '</div></div>' + files;
+  out.querySelectorAll('[data-ac-copy]').forEach(btn => {
+    btn.onclick = () => copyAgentFile(btn.dataset.acCopy);
+  });
+}
+
+async function copyAgentFile(i) {
+  const pre = $('acPre' + i);
+  if (!pre) return;
+  try {
+    await navigator.clipboard.writeText(pre.textContent);
+    toast('已复制');
+  } catch (e) {
+    toast('复制失败：' + (e.message || e), 'bad');
+  }
+}
+
+if ($('btnAcGen')) $('btnAcGen').onclick = () => genAgentConfig();
+if ($('acClient')) $('acClient').onchange = () => genAgentConfig();
+
+function fmtDetailTime(iso) {
+  const ms = parseAPITime(iso);
+  if (!ms) return '—';
+  return fmtLocalDateTime(ms) + '（' + ago(iso) + '）';
+}
+
+function credKindLabel(kind) {
+  const map = {
+    oauth_jwt: 'OAuth 登录（JWT）',
+    desktop_encrypted: '桌面端加密凭证',
+    api_key: '静态 API Key',
+    token: '访问令牌',
+  };
+  return map[kind] || kind || '未知';
+}
+
+function proxyDetailLabel(d) {
+  if (!d.proxy_mode || d.proxy_mode === 'default' || d.proxy_mode === 'random') {
+    return '跟随分区默认出口';
+  }
+  if (d.proxy_mode === 'direct') return '直连（不使用代理）';
+  if (d.proxy_mode === 'fixed') {
+    return '固定代理：' + (d.proxy_name || d.proxy_id || '未知节点');
+  }
+  return d.proxy_mode + (d.proxy_name ? '：' + d.proxy_name : '');
+}
+
+function renderAccountDetail(d) {
+  const title = d.remark ? (d.remark + '（' + (d.nickname || d.uid) + '）') : (d.nickname || d.uid || '账号详情');
+  if ($('accDetailTitle')) $('accDetailTitle').textContent = title;
+  if ($('accDetailSub')) {
+    const bits = [
+      d.realm === 'global' ? '国际版 Global' : '国内版 CN',
+      d.domain || '',
+      d.group ? ('分组：' + d.group) : '',
+    ].filter(Boolean);
+    $('accDetailSub').textContent = bits.join(' · ');
+  }
+  const emailVal = d.email
+    ? esc(d.email) + (d.email_verified === true
+      ? '<span class="acc-detail-badge ok">已验证</span>'
+      : (d.email_verified === false ? '<span class="acc-detail-badge warn">未验证</span>' : ''))
+    : '<span style="color:var(--ink-3)">未记录</span>';
+  const providerVal = d.auth_provider
+    ? '<span class="tag ok">' + esc(d.auth_provider) + '</span>'
+    : '<span style="color:var(--ink-3)">未返回</span>';
+  const providerSub = d.auth_provider_note
+    ? '<div class="acc-detail-sub">' + esc(d.auth_provider_note) + '</div>'
+    : '';
+  const loginName = [d.preferred_username, d.name && d.name !== d.preferred_username ? d.name : ''].filter(Boolean).join(' / ');
+  const credExtra = [
+    d.has_refresh ? '含 Refresh Token（可续期）' : '无 Refresh Token',
+    d.encrypted_file ? '桌面端信封加密' : '',
+    d.enterprise ? ('企业版' + (d.enterprise_id ? ' #' + d.enterprise_id : '')) : '',
+  ].filter(Boolean).join(' · ');
+  const creditsText = (d.credits == null ? '—' : Number(d.credits).toLocaleString('zh-CN')) +
+    (d.credits_total > 0 ? ' / ' + Number(d.credits_total).toLocaleString('zh-CN') : '') +
+    (d.disabled && d.credits_raw > 0 ? '（禁用前快照 ' + Number(d.credits_raw).toLocaleString('zh-CN') + '）' : '');
+  const stateMap = {
+    ok: '正常',
+    renew_dead: 'RT 失效（待重登）',
+    session_dead: '登录态异常（待重登）',
+    reauth: '已禁用（需重登）',
+    restricted: '上游封禁 / 风控',
+    disabled: '已禁用',
+  };
+  const stateText = (d.paused ? '已暂停选号 · ' : '') + (stateMap[d.auth_state] || d.auth_state || '—');
+
+  const items = [
+    { k: '注册邮箱', v: emailVal, raw: true },
+    { k: '第三方授权来源（GitHub / X 等）', v: providerVal + providerSub, raw: true },
+    { k: '登录用户名 / 姓名', v: loginName || '—', mono: Boolean(loginName) },
+    { k: '导入时间', v: fmtDetailTime(d.imported_at), mono: true },
+    { k: '凭证类型', v: credKindLabel(d.credential_kind), sub: credExtra },
+    { k: '出口代理', v: proxyDetailLabel(d) },
+    { k: '最近授权时间（auth_time）', v: fmtDetailTime(d.auth_time), mono: true },
+    { k: 'Token 到期时间', v: fmtDetailTime(d.access_expires), mono: true },
+    { k: '账号状态 / 积分', v: stateText + ' · ' + creditsText, sub: d.reason ? ('原因：' + d.reason) : '' },
+    { k: '调用统计 / 最近成功', v: (d.success_count || 0) + ' 成功 / ' + (d.err_total || 0) + ' 失败', sub: '最近成功：' + fmtDetailTime(d.last_success) },
+    { k: 'UID', v: d.uid || '—', mono: true },
+    { k: '凭证文件', v: d.file_name || '—', mono: true },
+    { k: '签发方（Issuer）', v: d.issuer || '—', mono: true, wide: true, sub: [d.client_id ? 'client_id: ' + d.client_id : '', d.scope ? 'scope: ' + d.scope : ''].filter(Boolean).join(' · ') },
+  ];
+
+  const html = '<div class="acc-detail-grid">' + items.map(item =>
+    '<div class="acc-detail-item' + (item.wide ? ' wide' : '') + '">' +
+      '<div class="acc-detail-k">' + esc(item.k) + '</div>' +
+      '<div class="acc-detail-v' + (item.mono ? ' mono' : '') + '">' + (item.raw ? item.v : esc(item.v)) + '</div>' +
+      (item.sub ? '<div class="acc-detail-sub">' + esc(item.sub) + '</div>' : '') +
+    '</div>'
+  ).join('') + '</div>';
+  setHTML($('accDetailBody'), html);
+}
+
+async function openAccountDetail(uid) {
+  const veil = $('accDetailVeil');
+  if (!veil) return;
+  if ($('accDetailTitle')) $('accDetailTitle').textContent = '账号详情';
+  if ($('accDetailSub')) $('accDetailSub').textContent = 'uid: ' + uid;
+  setHTML($('accDetailBody'), '<div class="empty">读取中…</div>');
+  veil.classList.add('on');
+  try {
+    const data = await api('accounts/' + encodeURIComponent(uid) + '/detail');
+    renderAccountDetail(data);
+  } catch (e) {
+    setHTML($('accDetailBody'), '<div class="empty">读取失败：' + esc(e.message || e) + '</div>');
+  }
+}
+
+function closeAccountDetail() {
+  if ($('accDetailVeil')) $('accDetailVeil').classList.remove('on');
+}
+
+if ($('btnAccDetailClose')) $('btnAccDetailClose').onclick = closeAccountDetail;
+if ($('accDetailVeil')) {
+  $('accDetailVeil').addEventListener('click', ev => {
+    if (ev.target === $('accDetailVeil')) closeAccountDetail();
+  });
+}
+
+/* ── Fork 扩展区（代理均衡 / 11140 熔断设置 / 导入时间排序） ────────────── */
+let accImportSort = 'desc';
+if ($('thAccImported')) {
+  $('thAccImported').onclick = () => {
+    accImportSort = accImportSort === 'desc' ? 'asc' : 'desc';
+    if ($('accImportSortMark')) $('accImportSortMark').textContent = accImportSort === 'desc' ? '↓' : '↑';
+    renderAccounts(lastAccountsList);
+  };
+}
+
+async function runProxyBalance(dryRun) {
+  const preview = $('proxyBalancePreview'), apply = $('proxyBalanceApply'), out = $('proxyBalanceResult');
+  const body = { scope: $('proxyBalanceScope').value, strategy: $('proxyBalanceStrategy').value, dry_run: dryRun };
+  if (!dryRun && body.strategy === 'rebalance' && !confirm('全量均衡可能更换部分账号的固定出口。确定继续？')) return;
+  preview.disabled = apply.disabled = true;
+  try {
+    const r = await api('proxies/balance', { method: 'POST', body: JSON.stringify(body) });
+    const x = r.result || {};
+    const realms = Object.entries(x.realms || {}).map(([k, v]) => ({ cn: '国内版', global: '国际版', unknown: '未知域' }[k] || k) + ' ' + v).join('，') || '无';
+    out.textContent = (dryRun ? '预览' : '已应用') + '：' + x.accounts + ' 个账号 → ' + x.proxies + ' 个健康代理；变更 ' + x.changed + '，保留 ' + x.kept +
+      '；每个代理 ' + x.min_per_proxy + '–' + x.max_per_proxy + ' 个账号；' + realms +
+      (x.skipped_direct ? '；跳过直连 ' + x.skipped_direct : '') + (r.excluded ? '；排除禁用 ' + r.excluded : '') + '。';
+    if (!dryRun) {
+      toast('代理均衡分配已保存', 'ok');
+      await loadProxies(true);
+      if (typeof loadOverview === 'function') loadOverview(true);
+    }
+  } catch (e) {
+    out.textContent = (dryRun ? '预览' : '分配') + '失败：' + e.message;
+    toast(e.message, 'err');
+  } finally { preview.disabled = apply.disabled = false; }
+}
+$('proxyBalancePreview').onclick = () => runProxyBalance(true);
+$('proxyBalanceApply').onclick = () => runProxyBalance(false);
+
 const RESTRICT_FIELDS = {
   restrictHold: ['restriction_hold_seconds', true],
   restrictWindow: ['restriction_wave_window_seconds', true],
@@ -8681,28 +8948,6 @@ async function saveRestriction(ev) {
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally { btn.disabled = false; }
 }
-async function releaseRestriction() {
-  const btn = $('btnRestrictRelease'), note = $('restrictNote');
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api('restriction/release', { method: 'POST' });
-    const rel = r.released || {};
-    const names = { cn: '国内版', global: '国际版' };
-    const realms = Object.keys(rel);
-    if (note) note.textContent = realms.length
-      ? '已解除：' + realms.map(k => (names[k] || k) + '（原剩余 ' + rel[k] + '）').join('、')
-      : '当前没有域处于暂停';
-    await loadRestriction(true);
-  } catch (e) {
-    if (note) note.textContent = '解除失败：' + (e.message || e);
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-/* 事件绑定放在本块末尾：前端测试会按函数边界切片跑 node 校验，
-   绑定写在别人切片里会引用到尚未定义的函数（实测 packages 用例 ReferenceError）。 */
-if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
 if ($('restrictForm')) {
   $('restrictForm').onsubmit = saveRestriction;
   $('restrictForm').oninput = () => { restrictDirty = true; renderRestrictPreview(); };
@@ -8713,93 +8958,3 @@ if ($('restrictRecommended')) $('restrictRecommended').onclick = () => {
   restrictDirty = true;
   renderRestrictPreview();
 };
-if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
-if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
-
-/* ── 客户端接入 ───────────────────────────────────────────────────── */
-/* 只向服务端要「路径 + 片段」，不写盘：面板可能在容器里，碰不到客户端机器。
-   密钥由服务端从当前生效配置里取，这里不落 localStorage、不进 URL。 */
-let acClients = [];
-
-async function loadAgentConfig() {
-  const note = $('acNote');
-  try {
-    if (!acClients.length) {
-      const d = await api('agent_config');
-      acClients = d.clients || [];
-      const sel = $('acClient');
-      if (sel && !sel.options.length) {
-        sel.innerHTML = acClients.map(c =>
-          '<option value="' + esc(c.id) + '">' + esc(c.label) + '（' + esc(c.protocol) + '）</option>'
-        ).join('');
-      }
-    }
-    await genAgentConfig();
-  } catch (e) {
-    if (note) note.textContent = '读取失败：' + (e.message || e);
-  }
-}
-
-async function genAgentConfig() {
-  const note = $('acNote');
-  const sel = $('acClient');
-  const client = sel ? sel.value : '';
-  if (!client) return;
-  let q = 'client=' + encodeURIComponent(client);
-  const base = $('acBase') ? $('acBase').value.trim() : '';
-  const model = $('acModel') ? $('acModel').value.trim() : '';
-  if (base) q += '&base_url=' + encodeURIComponent(base);
-  if (model) q += '&model=' + encodeURIComponent(model);
-  if (note) note.textContent = '生成中…';
-  try {
-    const d = await api('agent_config?' + q);
-    renderAgentConfig(d.result);
-    if (note) note.textContent = '';
-  } catch (e) {
-    if (note) note.textContent = '生成失败：' + (e.message || e);
-  }
-}
-
-function renderAgentConfig(res) {
-  const out = $('acOut');
-  if (!out) return;
-  if (!res) { out.innerHTML = ''; return; }
-  const files = (res.files || []).map((f, i) =>
-    '<div class="box"><header><h3>' + esc(f.path) + '</h3>' +
-    '<span class="note">' + esc(f.format) + ' · ' + esc(f.mode === 'merge' ? '并入现有文件' : f.mode) + '</span>' +
-    '<span class="grow"></span>' +
-    '<button type="button" class="xs" data-ac-copy="' + i + '">复制</button></header>' +
-    '<div class="pad"><pre class="ac-pre" id="acPre' + i + '">' + esc(f.content) + '</pre></div></div>'
-  ).join('');
-  const notes = (res.notes || []).map(n => '<li>' + esc(n) + '</li>').join('');
-  out.innerHTML =
-    '<div class="box"><header><h3>连接信息</h3><span class="grow"></span>' +
-    '<span class="note">' + esc(res.label || res.client) + '</span></header>' +
-    '<div class="pad">' +
-    '<div class="grid2">' +
-    '<label class="fld"><span class="lb">根地址（不带 /v1）</span>' +
-    '<input readonly value="' + esc(res.root_url) + '"></label>' +
-    '<label class="fld"><span class="lb">OpenAI 兼容地址</span>' +
-    '<input readonly value="' + esc(res.base_url) + '"></label>' +
-    '</div>' +
-    (res.key_included ? '' : '<div class="hint">网关未启用鉴权，片段里的密钥是占位符，可原样保留。</div>') +
-    (notes ? '<ul class="hint">' + notes + '</ul>' : '') +
-    '</div></div>' + files;
-  out.querySelectorAll('[data-ac-copy]').forEach(btn => {
-    btn.onclick = () => copyAgentFile(btn.dataset.acCopy);
-  });
-}
-
-async function copyAgentFile(i) {
-  const pre = $('acPre' + i);
-  if (!pre) return;
-  try {
-    await navigator.clipboard.writeText(pre.textContent);
-    toast('已复制');
-  } catch (e) {
-    toast('复制失败：' + (e.message || e), 'bad');
-  }
-}
-
-if ($('btnAcGen')) $('btnAcGen').onclick = () => genAgentConfig();
-if ($('acClient')) $('acClient').onchange = () => genAgentConfig();

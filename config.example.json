@@ -193,7 +193,10 @@
     "ttl": "30m",
     "gc_interval": "5m",
     "history_depth": 3,
-    "max_messages": 0
+    "max_messages": 0,
+    "assign_strategy": "hash",
+    "active_window": "5m",
+    "soft_cap_ratio": 0
   },
   "admin": {
     "enabled": false,

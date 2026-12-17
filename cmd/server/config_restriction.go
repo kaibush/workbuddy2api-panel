@@ -9,6 +9,15 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/server"
 )
 
+func applyRestrictionDefaults(c *Config) {
+	c.Upstream.RestrictionWaveWindowSeconds = 900
+	c.Upstream.RestrictionWaveMin = 2
+	c.Upstream.RestrictionWaveDiv = 10
+	c.Upstream.RestrictionHoldBaseSeconds = 30
+	c.Upstream.RestrictionHoldMaxSeconds = 600
+	c.Upstream.RestrictionCalmResetSeconds = 1800
+}
+
 type restrictionEnvField struct {
 	env, path string
 	value     *int

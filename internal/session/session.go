@@ -79,6 +79,15 @@ type Config struct {
 	// 时，它仍握着这段会话的上游前缀缓存。保留历史后降级只把该号后移（Demote），
 	// 冷却结束可原地复用缓存，而不是重新哈希到一个从未见过的号上（整段前缀 miss）。
 	HistoryDepth int
+
+	// AssignStrategy 新会话分配策略：hash（默认兼容）/ least_loaded（最少负载）。
+	AssignStrategy string
+	// ActiveWindow 热缓存保护窗口（默认 5m）；超期未活动不再计入活跃压载且允许软水位迁移。
+	ActiveWindow time.Duration
+	// SoftCapRatio 软水位倍率（0 关闭；推荐 1.5~2.0）。
+	SoftCapRatio float64
+	// LoadForModel 模型维度账号实时负载快照；nil 时回退 AvailableForModel + 双段哈希。
+	LoadForModel func(model string) []AccountLoad
 }
 
 // Router 会话粘性路由器。
@@ -104,6 +113,16 @@ func New(cfg Config) *Router {
 	if cfg.HistoryDepth <= 0 {
 		cfg.HistoryDepth = DefaultHistoryDepth
 	}
+	policy := normalizePolicy(Policy{
+		TTL:            cfg.TTL,
+		AssignStrategy: cfg.AssignStrategy,
+		ActiveWindow:   cfg.ActiveWindow,
+		SoftCapRatio:   cfg.SoftCapRatio,
+	})
+	cfg.TTL = policy.TTL
+	cfg.AssignStrategy = policy.AssignStrategy
+	cfg.ActiveWindow = policy.ActiveWindow
+	cfg.SoftCapRatio = policy.SoftCapRatio
 	return &Router{entries: map[string]entry{}, cfg: cfg}
 }
 
@@ -192,89 +211,104 @@ func (r *Router) Resolve(key string) (string, bool) {
 // 可用性校验，会话会被钉在一个"对当前模型不可用"的号上反复失败。
 func (r *Router) ResolveForModel(key, model string) (string, bool) {
 	now := time.Now()
+	policy, loadFn := r.policyAndLoader()
 	available := r.availableSet(model)
+	var loads []AccountLoad
 
 	// ── Fast path: RLock 快查 ──────────────────────────────
 	r.mu.RLock()
 	e, found := r.entries[key]
 	r.mu.RUnlock()
-	if found && !expired(e, now, r.cfg.TTL) {
+	if found && !expired(e, now, policy.TTL) {
 		if lead := e.lead(); lead != "" && available[lead] {
-			r.touch(key, lead, now)
-			return lead, true
+			migrate := false
+			if policy.SoftCapRatio > 0 && loadFn != nil && now.Sub(e.lastActive) > policy.ActiveWindow {
+				loads = loadFn(model)
+				migrate = isSoftOverloaded(lead, loads, policy.SoftCapRatio)
+			}
+			if !migrate {
+				r.touch(key, lead, now)
+				return lead, true
+			}
 		}
-		// 首位不可用 → 落入慢路径，按 MRU 历史依次探测其余号（降级回暖号）。
+		// 首位不可用或冷会话命中软水位 → 落入慢路径。
+	}
+
+	// 锁外拉取负载快照，避免持有 r.mu 时访问 pool/proxypool。
+	if loadFn != nil && loads == nil && (policy.AssignStrategy == AssignLeastLoaded || policy.SoftCapRatio > 0) {
+		loads = loadFn(model)
 	}
 
 	// ── Slow path: 写锁 re-check 后分配 ────────────────────
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ttl := r.cfg.TTL
+	if ttl <= 0 {
+		ttl = policy.TTL
+	}
 
-	// fallbackUids 非空 = 上一个 entry 的候选全不可用；新选中的号前置、老候选后置保留。
+	// fallbackUids 非空 = 上一个 entry 的候选全不可用或需平滑迁移；新选号前置、老候选后置保留。
 	var fallbackUids []string
 	// re-check：并发同 key 可能已被其他 goroutine 分配好。
-	if e2, found2 := r.entries[key]; found2 && !expired(e2, now, r.cfg.TTL) {
-		// 按 MRU 顺序探测历史候选：首位不可用时，后面的号可能还握着这段会话的
-		// 前缀缓存（只是刚才被软冷却/占满）。命中谁就把谁提到首位——原首位留在
-		// 列表里当 fallback，等它恢复后仍可原地复用缓存。
+	if e2, found2 := r.entries[key]; found2 && !expired(e2, now, ttl) {
+		coldForSoftCap := policy.SoftCapRatio > 0 && len(loads) > 0 && now.Sub(e2.lastActive) > policy.ActiveWindow
 		for _, uid := range e2.uids {
 			if !available[uid] {
 				continue
 			}
+			if coldForSoftCap && isSoftOverloaded(uid, loads, policy.SoftCapRatio) {
+				continue
+			}
 			promoted := promote(e2.uids, uid)
 			r.entries[key] = entry{uids: promoted, lastActive: now}
-			r.cfg.Store.SetBind(key, promoted[0], r.cfg.TTL)
+			r.cfg.Store.SetBind(key, promoted[0], ttl)
 			return uid, true
 		}
-		// 全部候选「此刻」都不可用（典型：2~3 个暖号同时 inFlightFull，或一起落在
-		// 软冷却里）——这是瞬时状态，不是账号消失。★不删 entry：删掉等于把整段 MRU
-		// 历史清零，容量一恢复也只能哈希到一个从没见过这段前缀的号，恰好抵消本特性
-		// 要解决的问题（codex review P0）。下文按普通轮换挑一个号，但把老候选整体
-		// 后置保留（clampDepth 截断），等它们复活后仍可原地复用缓存。
 		fallbackUids = e2.uids
 	}
 
-	uids := r.availableSlice(model)
-	if len(uids) == 0 {
-		return "", false
+	uid := ""
+	if policy.AssignStrategy == AssignLeastLoaded && loadFn != nil {
+		if len(loads) == 0 {
+			return "", false
+		}
+		uid = r.pickLeastLoadedLocked(key, loads, now, policy.ActiveWindow, policy.SoftCapRatio)
+	}
+	if uid == "" {
+		uids := r.availableSlice(model)
+		if len(uids) == 0 {
+			return "", false
+		}
+		bound := map[string]bool{}
+		for _, v := range r.entries {
+			if lead := v.lead(); lead != "" {
+				bound[lead] = true
+			}
+		}
+		var idle []string
+		for _, u := range uids {
+			if !bound[u] {
+				idle = append(idle, u)
+			}
+		}
+		pool2 := idle
+		if len(pool2) == 0 {
+			pool2 = uids
+		}
+		uid = pool2[hashIndex(key, len(pool2))]
 	}
 
-	// 双段策略：优先"空闲账号"（未被任何会话绑定的可用号），其次全池。
-	// 只把各会话的 lead 算作"已占用"：候选尾巴上的暖号只是 fallback，不是正在服务
-	// 的号。若按全部候选统计，池小（3~5 个号）时几个会话就让 idle 恒空，新会话全退化
-	// 到全池哈希、重新堆到正在服务暖会话的号上——双段分配就失效了（codex review）。
-	bound := map[string]bool{}
-	for _, v := range r.entries {
-		if lead := v.lead(); lead != "" {
-			bound[lead] = true
-		}
-	}
-	var idle []string
-	for _, u := range uids {
-		if !bound[u] {
-			idle = append(idle, u)
-		}
-	}
-	pool2 := idle
-	if len(pool2) == 0 {
-		pool2 = uids
-	}
-	uid := pool2[hashIndex(key, len(pool2))]
-
-	// SetBind 会覆盖旧值，无需先 DelBind（DelBind+SetBind 两个异步写无顺序保证，
-	// 反序执行会让 Redis 最终没有绑定 —— codex review）。
 	next := []string{uid}
 	for _, u := range fallbackUids {
 		if u != uid {
 			next = append(next, u)
 		}
 	}
-	// 老候选仍握着可能的前缀缓存，保留到 HistoryDepth 上限即可。
 	if len(fallbackUids) > 0 {
 		next = r.clampDepth(next)
 	}
 	r.entries[key] = entry{uids: next, lastActive: now}
-	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
+	r.cfg.Store.SetBind(key, uid, ttl)
 	return uid, true
 }
 
@@ -325,8 +359,9 @@ func (r *Router) touch(key, uid string, now time.Time) {
 		e.lastActive = t
 	}
 	r.entries[key] = e
+	ttl := r.cfg.TTL
 	r.mu.Unlock()
-	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
+	r.cfg.Store.SetBind(key, uid, ttl)
 }
 
 // Bind 显式把会话 key 绑定到 uid（幂等覆盖旧值），并异步镜像到 redisstore。
@@ -346,8 +381,9 @@ func (r *Router) Bind(key, uid string) {
 		// 已经是 lead：只滚动时间戳，跳过切片分配 + promote（每请求都会走到这里）。
 		prev.lastActive = now
 		r.entries[key] = prev
+		ttl := r.cfg.TTL
 		r.mu.Unlock()
-		r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
+		r.cfg.Store.SetBind(key, uid, ttl)
 		return
 	}
 	var uids []string
@@ -360,8 +396,9 @@ func (r *Router) Bind(key, uid string) {
 		uids = []string{uid}
 	}
 	r.entries[key] = entry{uids: uids, lastActive: now}
+	ttl := r.cfg.TTL
 	r.mu.Unlock()
-	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
+	r.cfg.Store.SetBind(key, uid, ttl)
 }
 
 // Demote 把 uid 从会话的 MRU 首位降级（后移），但**保留在候选列表里**。
@@ -400,8 +437,9 @@ func (r *Router) Demote(key, uid string) bool {
 		e.lastActive = now
 		r.entries[key] = e
 		lead := e.lead()
+		ttl := r.cfg.TTL
 		r.mu.Unlock()
-		r.cfg.Store.SetBind(key, lead, r.cfg.TTL)
+		r.cfg.Store.SetBind(key, lead, ttl)
 		return true
 	}
 	demoted := make([]string, 0, len(e.uids))
@@ -422,9 +460,10 @@ func (r *Router) Demote(key, uid string) bool {
 			mirror = false
 		}
 	}
+	ttl := r.cfg.TTL
 	r.mu.Unlock()
 	if mirror {
-		r.cfg.Store.SetBind(key, lead, r.cfg.TTL)
+		r.cfg.Store.SetBind(key, lead, ttl)
 	}
 	return true
 }

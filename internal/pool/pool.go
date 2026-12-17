@@ -772,17 +772,25 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
 		e.a = a // 保留 credits/cooling 状态
+		if ensureImportedAt(e, a) && a != nil && a.FilePath != "" {
+			p.dirty.Store(true)
+		}
 		return
 	}
 	if e, ok := p.parked[a.UID]; ok {
 		// 热重载移出过的号回来了：沿用原条目，人工设的禁用/暂停/分组不因文件挪开一阵就丢。
 		delete(p.parked, a.UID)
 		e.a = a
+		ensureImportedAt(e, a)
 		p.byUID[a.UID] = e
 		p.dirty.Store(true)
 		return
 	}
-	p.byUID[a.UID] = &entry{a: a}
+	item := &entry{a: a}
+	if ensureImportedAt(item, a) && a != nil && a.FilePath != "" {
+		p.dirty.Store(true)
+	}
+	p.byUID[a.UID] = item
 }
 
 // maxParked 暂存条目上限：外部脚本反复轮换大批账号时不让内存无界增长；满了就不再暂存（照旧删）。

@@ -711,7 +711,10 @@ type Config struct {
 		HistoryDepth int `json:"history_depth"`
 		// MaxMessages 消息条数超过该值的请求不参与粘性绑定（池内轮换），默认 0 = 不限。
 		// 只给「超大 body 稳定复现断连」的部署用；开启后这类对话每轮 miss 前缀缓存。
-		MaxMessages int `json:"max_messages"`
+		MaxMessages    int     `json:"max_messages"`
+		AssignStrategy string  `json:"assign_strategy"`
+		ActiveWindow   string  `json:"active_window"`
+		SoftCapRatio   float64 `json:"soft_cap_ratio"`
 	} `json:"session_sticky"`
 
 	// Jitter 在 schedule 里。下面几段缺省关闭，旧配置行为不变。
@@ -762,6 +765,7 @@ type Config struct {
 	DegradeCooldownDur     time.Duration `json:"-"`
 	DegradeCooldownMaxD    time.Duration `json:"-"`
 	SessionTTL             time.Duration `json:"-"`
+	SessionActiveWindow    time.Duration `json:"-"`
 	SessionGCInterval      time.Duration `json:"-"`
 	BalanceRefreshInterval time.Duration `json:"-"` // 0 = 不启动（enabled=false）
 	TaskSweepInterval      time.Duration `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
@@ -987,12 +991,7 @@ func Default() *Config {
 	c.Server.ShutdownTimeout = "30s"
 	c.Server.MaxPayloadBytes = 64 << 20
 	c.Upstream.RestrictionHoldSeconds = 1800
-	c.Upstream.RestrictionWaveWindowSeconds = 900
-	c.Upstream.RestrictionWaveMin = 2
-	c.Upstream.RestrictionWaveDiv = 10
-	c.Upstream.RestrictionHoldBaseSeconds = 30
-	c.Upstream.RestrictionHoldMaxSeconds = 600
-	c.Upstream.RestrictionCalmResetSeconds = 1800
+	applyRestrictionDefaults(c)
 	c.Panel.PackageDetailLimit = 5
 	c.Update.AutoTime = "04:00"
 	// 账号目录热重载（issue #199）：默认 10s 轮询、连续 2 次确认才删。
@@ -1099,6 +1098,9 @@ func Default() *Config {
 	c.Upstream.ConnPoolMaxIdentities = 512
 	c.Upstream.ConnPoolIdleSeconds = 300
 	c.SessionSticky.MaxMessages = 0
+	c.SessionSticky.AssignStrategy = "hash"
+	c.SessionSticky.ActiveWindow = "5m"
+	c.SessionSticky.SoftCapRatio = 0
 	c.Admin.AuditFile = "./data/admin_audit.log"
 	c.Alerting.IntervalSeconds = 30
 	c.Alerting.TimeoutSeconds = 5
@@ -1278,6 +1280,7 @@ func WriteDefault(path string) (string, error) {
 
 func applyEnv(c *Config) {
 	applyRestrictionEnv(c)
+	applySessionBalanceEnv(c)
 	if v := os.Getenv("WB2A_LISTEN"); v != "" {
 		c.Listen = v
 	}
@@ -1496,7 +1499,8 @@ func (c *Config) EnvironmentManagedFields() []string {
 		}
 		out = append(out, field.path)
 	}
-	return append(out, c.restrictionEnvironmentManagedFields()...)
+	out = append(out, c.restrictionEnvironmentManagedFields()...)
+	return append(out, c.sessionBalanceEnvironmentManagedFields()...)
 }
 
 // splitCSV 逗号分隔 → 去空白、丢空项（WB2A_DNS 用）。
@@ -1743,6 +1747,9 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionSticky.MaxMessages < 0 {
 		c.SessionSticky.MaxMessages = 0
+	}
+	if err := c.validateSessionBalance(); err != nil {
+		return err
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {
