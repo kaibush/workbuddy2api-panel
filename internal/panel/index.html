@@ -1605,7 +1605,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <div class="stats auto" id="restrictStatus"></div>
       </div>
       <form class="box" id="restrictForm">
-        <header><h3>熔断参数</h3><span class="grow"></span><button type="button" class="xs" id="restrictRecommended">填入推荐值</button></header>
+        <header><h3>熔断参数</h3><span class="grow"></span><button type="button" class="xs" id="restrictRecommended">填入推荐值</button><button type="button" class="xs" id="restrictDefault">恢复默认</button></header>
         <div class="pad">
           <div class="grid3">
             <label class="fld"><span class="lb">统计窗口（分钟）</span><input id="restrictWindow" type="number" min="0.0167" step="any"><span class="hint">窗口内统计不同受限账号数</span></label>
@@ -2071,6 +2071,45 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <button type="button" data-realm="global">国际版</button>
         </span>
         <div class="note vtabs-note">切换以分域查看 / 编辑国内版与国际版的独立配置（域名 base 等），共享配置始终显示。</div>
+        <div class="box" id="cfgBalanceBox">
+          <header>
+            <h3>负载均衡与缓存策略 <span class="hint">热生效，无需重启</span></h3>
+            <span class="grow"></span>
+            <button type="button" class="xs" id="btnBalanceRecommended">一键推荐（均衡+护缓存）</button>
+            <button type="button" class="xs" id="btnBalanceDefault">一键恢复默认</button>
+            <button type="button" class="xs primary" id="btnBalanceSave">保存此项</button>
+          </header>
+          <div class="pad">
+            <div class="grid3">
+              <label class="fld"><span class="lb">选号策略</span>
+                <select name="selection_strategy">
+                  <option value="weighted">weighted — 加权随机（原版默认）</option>
+                  <option value="least_loaded">least_loaded — 全池最少负载（推荐均衡）</option>
+                  <option value="round_robin">round_robin — 顺序轮询</option>
+                  <option value="sequential">sequential — 顺序耗尽</option>
+                </select>
+                <span class="hint">非粘性请求与重试的选号策略</span></label>
+              <label class="fld"><span class="lb">新会话分配方式</span>
+                <select name="session_assign_strategy">
+                  <option value="hash">hash — 双段哈希（原版默认）</option>
+                  <option value="least_loaded">least_loaded — 最少负载优先（推荐）</option>
+                </select>
+                <span class="hint">新会话优先落最轻账号与出口，老会话保持粘性护缓存</span></label>
+              <label class="fld"><span class="lb">会话粘性 TTL</span>
+                <input name="ttl" placeholder="30m">
+                <span class="hint">原版默认 30m；推荐 10m 对齐前缀缓存保活</span></label>
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">热缓存保护窗口</span>
+                <input name="session_active_window" placeholder="5m">
+                <span class="hint">窗口内活跃会话绝不软迁移，须 ≤ 会话粘性 TTL</span></label>
+              <label class="fld"><span class="lb">过载软水位倍率</span>
+                <input name="session_soft_cap_ratio" type="number" min="0" step="0.1" placeholder="0">
+                <span class="hint">单号窗口用量超均值 N 倍时避让新会话并迁移冷会话（0 关闭，推荐 1.8）</span></label>
+            </div>
+            <div class="note" id="cfgBalanceHint" role="status"></div>
+          </div>
+        </div>
         <div class="box">
           <header><h3>服务</h3><span class="grow"></span><span class="note" id="cfgPath"></span></header>
           <div class="pad">
@@ -2309,29 +2348,6 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <label class="fld"><span class="lb">快过期路由窗口</span>
                 <input name="expiring_soon" placeholder="168h">
                 <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
-              <label class="fld"><span class="lb">选号策略</span>
-                <select name="selection_strategy">
-                  <option value="weighted">weighted — 加权随机（默认）</option>
-                  <option value="least_loaded">least_loaded — 全池最少负载（推荐均衡）</option>
-                  <option value="round_robin">round_robin — 顺序轮询</option>
-                  <option value="sequential">sequential — 顺序耗尽</option>
-                </select>
-                <span class="hint">非粘性请求与重试的选号策略，热生效</span></label>
-              <label class="fld"><span class="lb">会话粘性 TTL</span>
-                <input name="ttl" placeholder="10m">
-                <span class="hint">热生效；推荐 5m–10m 对齐前缀缓存保活</span></label>
-              <label class="fld"><span class="lb">新会话分配方式</span>
-                <select name="session_assign_strategy">
-                  <option value="hash">hash — 双段哈希（默认兼容）</option>
-                  <option value="least_loaded">least_loaded — 最少负载优先（推荐）</option>
-                </select>
-                <span class="hint">新会话优先落最轻账号与出口，老会话保持粘性护缓存，热生效</span></label>
-              <label class="fld"><span class="lb">热缓存保护窗口</span>
-                <input name="session_active_window" placeholder="5m">
-                <span class="hint">窗口内活跃会话绝不软迁移，须 ≤ 会话粘性 TTL，热生效</span></label>
-              <label class="fld"><span class="lb">过载软水位倍率</span>
-                <input name="session_soft_cap_ratio" type="number" min="0" step="0.1" placeholder="0">
-                <span class="hint">单号窗口用量超均值 N 倍时避让新会话并迁移冷会话（0 关闭，推荐 1.8），热生效</span></label>
               <label class="fld"><span class="lb">保留积分</span>
                 <input name="reserve_credits" type="number" min="0" placeholder="10">
                 <span class="hint">余额低于该值的账号停止接单（0 = 关闭，缺省 10）</span></label>

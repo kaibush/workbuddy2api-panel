@@ -8958,3 +8958,159 @@ if ($('restrictRecommended')) $('restrictRecommended').onclick = () => {
   restrictDirty = true;
   renderRestrictPreview();
 };
+
+if ($('restrictDefault')) $('restrictDefault').onclick = () => {
+  const values = { restrictHold: 30, restrictWindow: 15, restrictWaveMin: 2, restrictWaveDiv: 10, restrictHoldBase: 0.5, restrictHoldMax: 10, restrictCalm: 30 };
+  for (const [fieldId, fieldVal] of Object.entries(values)) if (!$(fieldId).disabled) $(fieldId).value = fieldVal;
+  restrictDirty = true;
+  renderRestrictPreview();
+};
+
+const BALANCE_PRESETS = {
+  recommended: {
+    selection_strategy: 'least_loaded',
+    session_assign_strategy: 'least_loaded',
+    ttl: '10m',
+    session_active_window: '5m',
+    session_soft_cap_ratio: '1.8',
+  },
+  default: {
+    selection_strategy: 'weighted',
+    session_assign_strategy: 'hash',
+    ttl: '30m',
+    session_active_window: '5m',
+    session_soft_cap_ratio: '0',
+  },
+};
+
+const BALANCE_FIELD_NAMES = [
+  'selection_strategy',
+  'session_assign_strategy',
+  'ttl',
+  'session_active_window',
+  'session_soft_cap_ratio',
+];
+
+function matchBalancePreset(vals, preset) {
+  const ratioCur = Number(vals.session_soft_cap_ratio || 0);
+  const ratioWant = Number(preset.session_soft_cap_ratio || 0);
+  return vals.selection_strategy === preset.selection_strategy &&
+    vals.session_assign_strategy === preset.session_assign_strategy &&
+    vals.ttl === preset.ttl &&
+    vals.session_active_window === preset.session_active_window &&
+    Number.isFinite(ratioCur) && Math.abs(ratioCur - ratioWant) < 1e-9;
+}
+
+function renderBalanceHint(pendingNotice) {
+  const hint = $('cfgBalanceHint');
+  const form = $('cfgForm');
+  if (!hint || !form || !form.elements) return;
+  const vals = {};
+  const locked = [];
+  for (const fieldName of BALANCE_FIELD_NAMES) {
+    const elem = form.elements[fieldName];
+    if (!elem) continue;
+    vals[fieldName] = String(elem.value ?? '').trim();
+    if (elem.disabled) locked.push(fieldName);
+  }
+  let modeLabel = '自定义策略';
+  if (matchBalancePreset(vals, BALANCE_PRESETS.recommended)) modeLabel = '推荐均衡 + 护缓存';
+  else if (matchBalancePreset(vals, BALANCE_PRESETS.default)) modeLabel = '原版默认';
+  const ratioText = Number(vals.session_soft_cap_ratio) > 0 ? '软水位 ' + vals.session_soft_cap_ratio + '×' : '软水位关闭';
+  const summary = '当前模式：' + modeLabel + '（选号 ' + (vals.selection_strategy || 'weighted') +
+    ' · 新会话 ' + (vals.session_assign_strategy || 'hash') +
+    ' · TTL ' + (vals.ttl || '30m') +
+    ' · 热窗口 ' + (vals.session_active_window || '5m') +
+    ' · ' + ratioText + '）';
+  const extra = [];
+  if (pendingNotice) extra.push(pendingNotice);
+  if (locked.length) extra.push('环境变量托管中：' + locked.join('、'));
+  hint.textContent = extra.length ? summary + ' — ' + extra.join('；') : summary;
+}
+
+function applyBalancePreset(kind) {
+  const preset = BALANCE_PRESETS[kind];
+  const form = $('cfgForm');
+  if (!preset || !form || !form.elements) return;
+  let skipped = 0;
+  for (const [fieldName, fieldVal] of Object.entries(preset)) {
+    const elem = form.elements[fieldName];
+    if (!elem) continue;
+    if (elem.disabled) { skipped++; continue; }
+    elem.value = fieldVal;
+  }
+  markDurationFields();
+  const label = kind === 'recommended' ? '已填入推荐值' : '已填入原版默认值';
+  const note = label + (skipped ? '（已跳过 ' + skipped + ' 项环境变量托管字段）' : '') + '，请点击「保存此项」立即生效';
+  renderBalanceHint(note);
+}
+
+async function saveBalanceConfig() {
+  const form = $('cfgForm');
+  const btn = $('btnBalanceSave');
+  if (!form || !form.elements) return;
+  markDurationFields();
+  for (const durName of ['ttl', 'session_active_window']) {
+    if (durationBad(durName)) {
+      const badEl = form.elements[durName];
+      if (badEl) badEl.focus();
+      toast('时长格式无效：' + DURATION_TIP, 'err');
+      return;
+    }
+  }
+  const poolPatch = {};
+  const stickyPatch = {};
+  const selEl = form.elements['selection_strategy'];
+  if (selEl && !selEl.disabled && selEl.value.trim()) poolPatch.selection_strategy = selEl.value.trim();
+  const ttlEl = form.elements['ttl'];
+  if (ttlEl && !ttlEl.disabled && ttlEl.value.trim()) stickyPatch.ttl = ttlEl.value.trim();
+  const assignEl = form.elements['session_assign_strategy'];
+  if (assignEl && !assignEl.disabled && assignEl.value.trim()) stickyPatch.assign_strategy = assignEl.value.trim();
+  const winEl = form.elements['session_active_window'];
+  if (winEl && !winEl.disabled && winEl.value.trim()) stickyPatch.active_window = winEl.value.trim();
+  const ratioEl = form.elements['session_soft_cap_ratio'];
+  if (ratioEl && !ratioEl.disabled && ratioEl.value.trim() !== '') {
+    const ratioNum = Number(ratioEl.value.trim());
+    if (!Number.isFinite(ratioNum) || ratioNum < 0 || (ratioNum > 0 && ratioNum < 1)) {
+      ratioEl.focus();
+      toast('过载软水位倍率须为 0（关闭）或 ≥ 1.0', 'err');
+      return;
+    }
+    stickyPatch.soft_cap_ratio = ratioNum;
+  }
+  const payload = {};
+  if (Object.keys(poolPatch).length) payload.pool = poolPatch;
+  if (Object.keys(stickyPatch).length) payload.session_sticky = stickyPatch;
+  if (!Object.keys(payload).length) {
+    toast('当前负载均衡字段均由环境变量托管，无需保存', 'warn');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+  try {
+    const resp = await api('config', { method: 'POST', body: JSON.stringify(payload) });
+    const pending = (resp.restart_required || []).filter(item =>
+      item === 'pool.selection_strategy' || item.startsWith('session_sticky.'));
+    if (pending.length) toast('已保存，但有项仍需重启：' + pending.join('、'), 'warn');
+    else toast('负载均衡与缓存策略已保存并立即生效', 'ok');
+    await loadConfig();
+  } catch (err) {
+    toast('保存失败：' + (err.message || err), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '保存此项'; }
+  }
+}
+
+const origLoadConfig = loadConfig;
+loadConfig = async function () {
+  const result = await origLoadConfig();
+  renderBalanceHint();
+  return result;
+};
+if ($('btnCfgReload')) $('btnCfgReload').onclick = () => loadConfig();
+if ($('btnBalanceRecommended')) $('btnBalanceRecommended').onclick = () => applyBalancePreset('recommended');
+if ($('btnBalanceDefault')) $('btnBalanceDefault').onclick = () => applyBalancePreset('default');
+if ($('btnBalanceSave')) $('btnBalanceSave').onclick = () => saveBalanceConfig();
+if ($('cfgBalanceBox')) {
+  $('cfgBalanceBox').addEventListener('input', () => renderBalanceHint());
+  $('cfgBalanceBox').addEventListener('change', () => renderBalanceHint());
+}
