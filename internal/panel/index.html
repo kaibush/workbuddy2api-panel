@@ -1276,6 +1276,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       <li><a href="#proxies" data-view="proxies">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-4h14v4M12 12V8"/></svg>
         代理池</a></li>
+      <li><a href="#restriction" data-view="restriction">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 13.2 4v4c0 3-2.1 5.4-5.2 6.2C4.9 13.4 2.8 11 2.8 8V4z"/><path d="M8 5v3.5M8 11h.01"/></svg>
+        风控熔断</a></li>
       <li class="nav-sec">监控与配置</li>
       <li><a href="#logs" data-view="logs">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="12" height="12" rx="2.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/></svg>
@@ -1522,6 +1525,46 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <button type="button" id="proxyCancel">取消</button>
           </div>
         </section>
+
+    <section class="view" id="view-restriction" hidden>
+      <div class="box">
+        <header><h3>11140 风控熔断 <span class="hint">保存后立即生效，无需重启</span></h3><span class="grow"></span><span class="note" id="restrictNote" role="status">读取中…</span></header>
+        <div class="stats auto" id="restrictStatus"></div>
+      </div>
+      <form class="box" id="restrictForm">
+        <header><h3>熔断参数</h3><span class="grow"></span><button type="button" class="xs" id="restrictRecommended">填入推荐值</button></header>
+        <div class="pad">
+          <div class="grid3">
+            <label class="fld"><span class="lb">统计窗口（分钟）</span><input id="restrictWindow" type="number" min="0.0167" step="any"><span class="hint">窗口内统计不同受限账号数</span></label>
+            <label class="fld"><span class="lb">触发账号数</span><input id="restrictWaveMin" type="number" min="1" step="1"><span class="hint">同一域达到此数即熔断</span></label>
+            <label class="fld"><span class="lb">池规模缩放除数</span><input id="restrictWaveDiv" type="number" min="0" step="1"><span class="hint">0 = 固定阈值；N = max(触发数, 可用号/N)</span></label>
+            <label class="fld"><span class="lb">首次暂停（分钟）</span><input id="restrictHoldBase" type="number" min="0.0167" step="any"><span class="hint">连续触发按 2 倍递增</span></label>
+            <label class="fld"><span class="lb">退避上限（分钟）</span><input id="restrictHoldMax" type="number" min="0.0167" step="any"><span class="hint">不得小于首次暂停</span></label>
+            <label class="fld"><span class="lb">暂停总上限（分钟）</span><input id="restrictHold" type="number" min="0" step="any"><span class="hint">0 = 关闭域级暂停，只保留命中即停手</span></label>
+            <label class="fld"><span class="lb">平静期重置（分钟）</span><input id="restrictCalm" type="number" min="0" step="any"><span class="hint">0 = 不自动重置退避次数</span></label>
+          </div>
+          <div class="note" id="restrictPreview"></div>
+          <div class="inline">
+            <button type="submit" class="primary" id="restrictSave">保存并立即生效</button>
+            <button type="button" id="btnRestrictRelease">立即解除暂停</button>
+          </div>
+          <div class="hint">修改参数不会缩短当前暂停；需要立刻恢复派发时请点“立即解除暂停”。解除后连坐计数与退避次数归零。</div>
+        </div>
+      </form>
+    </section>
+        <details class="proxy-section" id="proxyBalancePanel" open>
+          <summary>均衡分配到账号</summary>
+          <div class="proxy-fields">
+            <label>账号范围<select id="proxyBalanceScope"><option value="active">未禁用账号（推荐）</option><option value="all">全部账号</option></select></label>
+            <label>分配方式<select id="proxyBalanceStrategy"><option value="fill">补齐未绑定 / 失效绑定（推荐）</option><option value="rebalance">全量均衡（尽量少换出口）</option></select></label>
+          </div>
+          <div class="proxy-actions">
+            <button type="button" id="proxyBalancePreview">预览</button>
+            <button type="button" class="primary" id="proxyBalanceApply">应用分配</button>
+          </div>
+          <div class="note">只使用启用且健康的代理，保存为账号固定出口；显式设置为“直连”的账号不会被覆盖。新登录账号也会优先绑定当前绑定数最少的代理。</div>
+          <div class="proxy-result" id="proxyBalanceResult" role="status"></div>
+        </details>
         <div class="proxy-section bleed">
           <div class="tbl-wrap">
             <table class="acc proxy-table">
@@ -2021,16 +2064,6 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <label class="fld"><span class="lb">面板自动刷新间隔（秒）</span>
               <input name="poll_interval_sec" type="number" placeholder="0">
               <span class="hint">0 = 缺省 5 秒；负数 = 关闭自动刷新（仅手动更新）。页面切到后台时自动暂停。</span></label>
-          </div>
-        </div>
-
-        <div class="box">
-          <header><h3>风控连坐暂停</h3><span class="grow"></span><span class="note" id="restrictNote" role="status"></span></header>
-          <div class="pad">
-            <div class="inline">
-              <button type="button" id="btnRestrictRelease">立即解除暂停</button>
-              <span class="hint">11140 连坐暂停期间本域的 chat 请求直接 503；确认这一波已经过去再点此恢复派发。连坐计数与退避倍数会一并归零（下次触发重新从 30 秒起）。</span>
-            </div>
           </div>
         </div>
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 func conservativeRestrictionPolicy() RestrictionPolicy {
@@ -137,5 +138,19 @@ func TestChatUsesConfiguredRestrictionPolicy(t *testing.T) {
 	rec := postChatModel(h, "glm-5.2")
 	if calls != 3 || rec.Code != 503 || rec.Header().Get("Retry-After") != "300" || !strings.Contains(rec.Body.String(), "account_restricted_hold") {
 		t.Fatalf("expected 5-minute local hold after 3 failures: calls=%d code=%d headers=%v body=%s", calls, rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+func TestRestrictionSettingsHotSwapAndStatus(t *testing.T) {
+	h := NewHandler(Config{RestrictionHold: 30 * time.Minute, RestrictionPolicy: RestrictionPolicy{WaveMin: 2, WaveDiv: 10}})
+	acct := &auth.Auth{UID: "a"}
+	h.SetRestrictionSettings(15*time.Minute, RestrictionPolicy{WaveMin: 1, DisableWaveScale: true, HoldBase: 5 * time.Minute, HoldMax: 30 * time.Minute, DisableCalmReset: true})
+	if !h.noteRestriction(acct, upstream.ErrAccountFault, restrictBody) {
+		t.Fatal("restriction was not recognised")
+	}
+	status := h.RestrictionStatus()
+	cn := status.Realms["cn"]
+	if status.HoldSeconds != 900 || status.WaveMin != 1 || status.WaveDiv != 0 || !status.WaveScaleDisabled || !status.CalmResetDisabled || !cn.Paused || cn.RemainingSeconds > 300 || cn.Threshold != 1 {
+		t.Fatalf("status=%+v", status)
 	}
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
@@ -113,6 +114,53 @@ type restrictionState struct {
 	last   time.Time            // 最近一次限制时刻（判平静清零）
 }
 
+type restrictionSettings struct {
+	hold   time.Duration
+	policy RestrictionPolicy
+}
+
+type restrictionSettingsStore struct {
+	value atomic.Pointer[restrictionSettings]
+}
+
+func (s *restrictionSettingsStore) set(hold time.Duration, policy RestrictionPolicy) {
+	s.value.Store(&restrictionSettings{hold: hold, policy: policy})
+}
+
+func (s *restrictionSettingsStore) load() restrictionSettings {
+	if settings := s.value.Load(); settings != nil {
+		return *settings
+	}
+	return restrictionSettings{}
+}
+
+// RestrictionRealmStatus 是面板展示用的域级连坐状态。
+type RestrictionRealmStatus struct {
+	Paused           bool      `json:"paused"`
+	RemainingSeconds int64     `json:"remaining_seconds"`
+	Until            time.Time `json:"until,omitempty"`
+	Hits             int       `json:"hits"`
+	Threshold        int       `json:"threshold"`
+	Healthy          int       `json:"healthy"`
+	Streak           int       `json:"streak"`
+	LastRestrictedAt time.Time `json:"last_restricted_at,omitempty"`
+}
+
+// RestrictionStatus 是当前生效的 11140 连坐配置与各域状态。
+type RestrictionStatus struct {
+	HoldSeconds          int64                             `json:"hold_seconds"`
+	WaveWindowSeconds    int64                             `json:"wave_window_seconds"`
+	WaveMin              int                               `json:"wave_min"`
+	WaveDiv              int                               `json:"wave_div"`
+	HoldBaseSeconds      int64                             `json:"hold_base_seconds"`
+	HoldMaxSeconds       int64                             `json:"hold_max_seconds"`
+	CalmResetSeconds     int64                             `json:"calm_reset_seconds"`
+	WaveScaleDisabled    bool                              `json:"wave_scale_disabled"`
+	CalmResetDisabled    bool                              `json:"calm_reset_disabled"`
+	Realms               map[string]RestrictionRealmStatus `json:"realms"`
+	ActivePauseUnchanged bool                              `json:"active_pause_unchanged"`
+}
+
 // restrictionGate 按域的连坐状态机。零值可用。
 type restrictionGate struct {
 	mu sync.Mutex
@@ -187,6 +235,31 @@ func (g *restrictionGate) noteWithPolicy(realm, uid string, hold time.Duration, 
 	return true
 }
 
+func (g *restrictionGate) status(realm string, healthy int, policy RestrictionPolicy) RestrictionRealmStatus {
+	p := policy.normalized()
+	now := time.Now()
+	out := RestrictionRealmStatus{Threshold: p.threshold(healthy), Healthy: healthy}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.m[realm]
+	if st == nil {
+		return out
+	}
+	for _, t := range st.hits {
+		if now.Sub(t) <= p.WaveWindow {
+			out.Hits++
+		}
+	}
+	out.Streak = st.streak
+	out.LastRestrictedAt = st.last
+	if d := st.until.Sub(now); d > 0 {
+		out.Paused = true
+		out.RemainingSeconds = int64((d + time.Second - 1) / time.Second)
+		out.Until = st.until
+	}
+	return out
+}
+
 // remaining realm 的暂停剩余时长（0 = 未暂停，可正常派发）。
 func (g *restrictionGate) remaining(realm string) time.Duration {
 	g.mu.Lock()
@@ -231,7 +304,8 @@ func (h *Handler) noteRestriction(acct *auth.Auth, kind upstream.ErrKind, body s
 	if kind != upstream.ErrAccountFault || !upstream.IsAccountRestriction(body) {
 		return false
 	}
-	h.restrict.noteWithPolicy(acct.Realm(), acct.UID, h.cfg.RestrictionHold, h.realmHealthy(acct.Realm()), h.cfg.RestrictionPolicy)
+	settings := h.restrictionSettings.load()
+	h.restrict.noteWithPolicy(acct.Realm(), acct.UID, settings.hold, h.realmHealthy(acct.Realm()), settings.policy)
 	return true
 }
 
@@ -242,6 +316,43 @@ func (h *Handler) realmHealthy(realm string) int {
 	}
 	_, healthy, _, _, _ := h.cfg.Pool.CountsDetailedForRealm(realm)
 	return healthy
+}
+
+// SetRestrictionSettings 热替换 11140 连坐策略。已在暂停中的域保持原截止时刻，
+// 新策略从下一次判定开始生效；如需立即放行仍走 ReleaseRestriction。
+func (h *Handler) SetRestrictionSettings(hold time.Duration, policy RestrictionPolicy) {
+	h.restrictionSettings.set(hold, policy)
+}
+
+// RestrictionStatus 返回当前生效的连坐策略和 cn/global 两域状态。
+func (h *Handler) RestrictionStatus() RestrictionStatus {
+	settings := h.restrictionSettings.load()
+	p := settings.policy.normalized()
+	disableScale := p.DisableWaveScale || p.WaveDiv <= 0
+	waveDiv := p.WaveDiv
+	if disableScale {
+		waveDiv = 0
+	}
+	out := RestrictionStatus{
+		HoldSeconds:          int64(settings.hold / time.Second),
+		WaveWindowSeconds:    int64(p.WaveWindow / time.Second),
+		WaveMin:              p.WaveMin,
+		WaveDiv:              waveDiv,
+		HoldBaseSeconds:      int64(p.HoldBase / time.Second),
+		HoldMaxSeconds:       int64(p.HoldMax / time.Second),
+		CalmResetSeconds:     int64(p.CalmReset / time.Second),
+		WaveScaleDisabled:    disableScale,
+		CalmResetDisabled:    p.DisableCalmReset,
+		Realms:               map[string]RestrictionRealmStatus{},
+		ActivePauseUnchanged: true,
+	}
+	if p.DisableCalmReset {
+		out.CalmResetSeconds = 0
+	}
+	for _, realm := range []string{"cn", "global"} {
+		out.Realms[realm] = h.restrict.status(realm, h.realmHealthy(realm), settings.policy)
+	}
+	return out
 }
 
 // ReleaseRestriction 立即解除所有域的 11140 连坐暂停（面板按钮的唯一入口）。

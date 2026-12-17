@@ -175,7 +175,7 @@ type Config struct {
 	// RestrictionHold 11140 风控连坐的域级暂停总上限（upstream.restriction_hold_seconds，
 	// 默认 1800s；0 = 只保留「命中即停手」）。见 restrict.go。启动时读取。
 	RestrictionHold time.Duration
-	// RestrictionPolicy 控制连坐阈值、统计窗口与退避。零值保持旧行为；启动时读取。
+	// RestrictionPolicy 控制连坐阈值、统计窗口与退避。零值保持旧行为；可经 SetRestrictionSettings 热替换。
 	RestrictionPolicy RestrictionPolicy
 }
 
@@ -298,9 +298,10 @@ type Handler struct {
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
 	wafIP wafIPGate
 	// restrict 11140 风控连坐保护（restrict.go）：同一域、同一窗口内多个账号被限制就暂停该域派发。
-	restrict    restrictionGate
-	taskMu      sync.Mutex
-	taskRunning map[string]bool
+	restrict            restrictionGate
+	restrictionSettings restrictionSettingsStore
+	taskMu              sync.Mutex
+	taskRunning         map[string]bool
 	// videos 视频任务台账：上游任务只对提交它的账号可见，查询必须回到同一账号；
 	// 进程内（重启清空，查询时有界探测自愈），见 videos.go 文件头。
 	videoLedger *videoTaskStore
@@ -341,6 +342,7 @@ func NewHandler(cfg Config) *Handler {
 		budget:       newDailyBudget(cfg.BudgetLimit),
 		respStore:    newResponsesStore(),
 	}
+	h.restrictionSettings.set(cfg.RestrictionHold, cfg.RestrictionPolicy)
 	h.budget.setGuards(cfg.BurstCreditLimit, cfg.CacheLowRate)
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	h.mux.HandleFunc("POST /v1/responses", h.withAuth(h.responses))

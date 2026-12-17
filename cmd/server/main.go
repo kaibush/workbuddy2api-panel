@@ -616,6 +616,12 @@ func main() {
 			}
 			return gw.ReleaseRestriction()
 		},
+		RestrictionStatus: func() any {
+			if gw == nil {
+				return nil
+			}
+			return gw.RestrictionStatus()
+		},
 		Version:         appVersion,
 		Updater:         updateManager,
 		PollIntervalSec: cfg.Panel.PollIntervalSec,
@@ -738,7 +744,7 @@ func main() {
 		BudgetLimit:      cfg.Budget.DailyCreditLimit,
 		BurstCreditLimit: cfg.Budget.BurstCreditLimit,
 		CacheLowRate:     cfg.Budget.CacheLowRate,
-		// 入站请求体 OOM 护栏 + 11140 连坐暂停（两处都只在启动时读，改完需重启）。
+		// 入站请求体 OOM 护栏（启动时读）；11140 连坐策略可由面板保存后热替换。
 		MaxPayloadBytes: cfg.Server.MaxPayloadBytes,
 		// 大请求体图片整形（默认关闭；WB2A_SHAPE_MAX_BYTES 开启）。
 		Shape:             server.ShapeOptionsFromEnv(),
@@ -1285,6 +1291,11 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		pn.SetGrowthConcurrency(newCfg.Schedule.GrowthConcurrency) // 排程轮次并发热生效
 	}
 	if gw != nil {
+		restrictionPolicy := restrictionPolicyOf(newCfg)
+		gw.SetRestrictionSettings(time.Duration(newCfg.Upstream.RestrictionHoldSeconds)*time.Second, restrictionPolicy)
+		log.Printf("[server] 11140 restriction policy hot-applied: hold=%ds window=%s min=%d div=%d base=%s max=%s calm_reset=%s",
+			newCfg.Upstream.RestrictionHoldSeconds, restrictionPolicy.WaveWindow, restrictionPolicy.WaveMin,
+			newCfg.Upstream.RestrictionWaveDiv, restrictionPolicy.HoldBase, restrictionPolicy.HoldMax, restrictionPolicy.CalmReset)
 		gw.SetBudgetLimit(newCfg.Budget.DailyCreditLimit)
 		gw.SetBudgetGuards(newCfg.Budget.BurstCreditLimit, newCfg.Budget.CacheLowRate)
 	}
@@ -1334,10 +1345,6 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("upstream.device_token", current.Upstream.DeviceToken, next.Upstream.DeviceToken)
 	changed("upstream.device_token_file", current.Upstream.DeviceTokenFile, next.Upstream.DeviceTokenFile)
 	changed("upstream.passthrough_ip", current.Upstream.PassthroughIP, next.Upstream.PassthroughIP)
-	currentRestriction, nextRestriction := current.restrictionEnvFields(), next.restrictionEnvFields()
-	for i, field := range currentRestriction {
-		changed(field.path, *field.value, *nextRestriction[i].value)
-	}
 	changed("features.three_d_auto_token", current.Features.ThreeDAutoToken, next.Features.ThreeDAutoToken)
 	// cn.chat_base / cn.billing_base / cn.billing_fallback 同样只在装配期写进上游
 	// client（请求路径并发读取，不做热改）。

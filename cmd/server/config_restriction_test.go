@@ -1,11 +1,20 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
+	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/scheduler"
+	"github.com/misakano7545/workbuddy2api-panel/internal/server"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 func TestRestrictionConfigDefaultsAndExplicitZero(t *testing.T) {
@@ -107,18 +116,38 @@ func TestRestrictionEnvironmentOverrides(t *testing.T) {
 	}
 }
 
-func TestRestrictionChangesRequireRestart(t *testing.T) {
+func TestRestrictionChangesApplyWithoutRestart(t *testing.T) {
 	current, next := Default(), Default()
-	if got := restartRequiredFields(current, next); len(got) != 0 {
-		t.Fatalf("identical configs require no restart: %v", got)
-	}
 	for _, field := range next.restrictionEnvFields() {
-		before := *field.value
-		*field.value = before + 1
-		got := restartRequiredFields(current, next)
-		if len(got) != 1 || got[0] != field.path {
-			t.Fatalf("changed %s: restart fields=%v", field.path, got)
-		}
-		*field.value = before
+		*field.value = *field.value + 1
+	}
+	if got := restartRequiredFields(current, next); len(got) != 0 {
+		t.Fatalf("restriction fields must be hot-applied: %v", got)
+	}
+}
+
+func TestSaveConfigHotAppliesRestrictionPolicy(t *testing.T) {
+	cfg := Default()
+	if err := cfg.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(cfg)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live := livecfg.New(livecfg.Snapshot{})
+	p := pool.New("")
+	defer p.Close()
+	up := upstream.New()
+	sch := scheduler.New(scheduler.Config{Pool: p, Upstream: up})
+	gw := server.NewHandler(server.Config{Pool: p, Upstream: up, RestrictionHold: 30 * time.Minute, RestrictionPolicy: restrictionPolicyOf(cfg)})
+	fields, err := saveConfig([]byte(`{"upstream":{"restriction_hold_seconds":1800,"restriction_wave_window_seconds":900,"restriction_wave_min":3,"restriction_wave_div":0,"restriction_hold_base_seconds":300,"restriction_hold_max_seconds":1800,"restriction_calm_reset_seconds":1800}}`), path, live, p, up, sch, gw, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := gw.RestrictionStatus()
+	if len(fields) != 0 || status.WaveMin != 3 || status.WaveDiv != 0 || status.HoldBaseSeconds != 300 || status.HoldMaxSeconds != 1800 {
+		t.Fatalf("restart=%v status=%+v", fields, status)
 	}
 }

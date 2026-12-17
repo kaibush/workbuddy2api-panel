@@ -494,7 +494,7 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { accounts: '账号池', proxies: '代理池', restriction: '风控熔断', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
   if (v === 'events') {
     v = 'logs';
@@ -513,6 +513,7 @@ function go(v) {
   if (v === 'modellimits') loadModelLimits();
   if (v === 'config') loadConfig();
   if (v === 'proxies') loadProxies();
+  if (v === 'restriction') loadRestriction();
   // 切到日志视图：本地窗口为空（首次）时全量拉一次；已有窗口则继续增量。
   // 注意**不要**在每次切视图时 resetLogWindow()——那会把增量游标清掉，下一轮
   // 又变成全量拉，白白丢掉增量带来的收益。
@@ -3055,6 +3056,7 @@ function refreshVisible() {
   }
   else if (view === 'logs') { loadOverview(true); loadLogs(); }
   else if (view === 'proxies') loadProxies(true);
+  else if (view === 'restriction') loadRestriction(true);
   else if (view === 'taskscenter') { loadOverview(true); reattachQueueView(); }
   // 模型限流映射页的数字是实时额度，同样只在它可见时刷；quiet=true 保住上一屏。
   else if (view === 'modellimits') { loadOverview(true); loadModelLimits(true); }
@@ -6696,7 +6698,8 @@ function renderProxies() {
   const list = proxyData.proxies || [], pages = Math.max(1, Math.ceil(list.length / 25));
   proxyPage = Math.max(1, Math.min(proxyPage, pages));
   const healthy = list.filter(p => p.status === 'healthy').length;
-  $('proxySummary').textContent = list.length + ' 个代理 · ' + healthy + ' 个可用';
+  const bound = list.reduce((sum, p) => sum + (Number(p.bound_count) || 0), 0);
+  $('proxySummary').textContent = list.length + ' 个代理 · ' + healthy + ' 个可用 · ' + bound + ' 个账号固定绑定';
   $('proxyPage').textContent = proxyPage + ' / ' + pages;
   $('proxyPrev').disabled = proxyPage === 1;
   $('proxyNext').disabled = proxyPage === pages;
@@ -6861,6 +6864,30 @@ for (const [id, realm] of [['proxyRealmCn', 'cn'], ['proxyRealmGlobal', 'global'
     await loadProxies(true);
   };
 }
+async function runProxyBalance(dryRun) {
+  const preview = $('proxyBalancePreview'), apply = $('proxyBalanceApply'), out = $('proxyBalanceResult');
+  const body = { scope: $('proxyBalanceScope').value, strategy: $('proxyBalanceStrategy').value, dry_run: dryRun };
+  if (!dryRun && body.strategy === 'rebalance' && !confirm('全量均衡可能更换部分账号的固定出口。确定继续？')) return;
+  preview.disabled = apply.disabled = true;
+  try {
+    const r = await api('proxies/balance', { method: 'POST', body: JSON.stringify(body) });
+    const x = r.result || {};
+    const realms = Object.entries(x.realms || {}).map(([k, v]) => ({ cn: '国内版', global: '国际版', unknown: '未知域' }[k] || k) + ' ' + v).join('，') || '无';
+    out.textContent = (dryRun ? '预览' : '已应用') + '：' + x.accounts + ' 个账号 → ' + x.proxies + ' 个健康代理；变更 ' + x.changed + '，保留 ' + x.kept +
+      '；每个代理 ' + x.min_per_proxy + '–' + x.max_per_proxy + ' 个账号；' + realms +
+      (x.skipped_direct ? '；跳过直连 ' + x.skipped_direct : '') + (r.excluded ? '；排除禁用 ' + r.excluded : '') + '。';
+    if (!dryRun) {
+      toast('代理均衡分配已保存', 'ok');
+      await loadProxies(true);
+      if (typeof loadOverview === 'function') loadOverview(true);
+    }
+  } catch (e) {
+    out.textContent = (dryRun ? '预览' : '分配') + '失败：' + e.message;
+    toast(e.message, 'err');
+  } finally { preview.disabled = apply.disabled = false; }
+}
+$('proxyBalancePreview').onclick = () => runProxyBalance(true);
+$('proxyBalanceApply').onclick = () => runProxyBalance(false);
 // >>> modelrules-app
 /* ── 模型规则（黑/白名单） ────────────────────────────────────────────
    背景：贵模型只给少数账号用，其余账号只用便宜常用的——一个账号把额度打穿，
@@ -8557,7 +8584,103 @@ async function runQuotaScan() {
   }
 }
 
-/* 一键解除 11140 风控连坐暂停（域级）。后端幂等：本来没暂停就回空 map。 */
+/* 11140 风控熔断：配置写回 config.json，并由保存接口热替换网关里的策略。 */
+const RESTRICT_FIELDS = {
+  restrictHold: ['restriction_hold_seconds', true],
+  restrictWindow: ['restriction_wave_window_seconds', true],
+  restrictWaveMin: ['restriction_wave_min', false],
+  restrictWaveDiv: ['restriction_wave_div', false],
+  restrictHoldBase: ['restriction_hold_base_seconds', true],
+  restrictHoldMax: ['restriction_hold_max_seconds', true],
+  restrictCalm: ['restriction_calm_reset_seconds', true],
+};
+let restrictLoading = false, restrictDirty = false;
+
+function restrictMinutes(seconds) {
+  const n = Number(seconds) || 0;
+  return Number.isInteger(n / 60) ? String(n / 60) : String(Math.round(n / 6) / 10);
+}
+function restrictDuration(seconds) {
+  const n = Math.max(0, Number(seconds) || 0);
+  if (n >= 3600 && n % 3600 === 0) return n / 3600 + ' 小时';
+  if (n >= 60) return restrictMinutes(n) + ' 分钟';
+  return n + ' 秒';
+}
+function restrictCollect() {
+  const upstream = {};
+  for (const [id, [key, minutes]] of Object.entries(RESTRICT_FIELDS)) {
+    const raw = $(id).value.trim();
+    const value = Number(raw);
+    if (!raw || !Number.isFinite(value)) throw new Error('请填写完整的熔断参数');
+    upstream[key] = minutes ? Math.round(value * 60) : Math.trunc(value);
+  }
+  if (upstream.restriction_wave_window_seconds < 1 || upstream.restriction_hold_base_seconds < 1 || upstream.restriction_hold_max_seconds < 1) throw new Error('统计窗口和暂停时长至少 1 秒');
+  if (upstream.restriction_wave_min < 1) throw new Error('触发账号数至少为 1');
+  if (upstream.restriction_wave_div < 0 || upstream.restriction_hold_seconds < 0 || upstream.restriction_calm_reset_seconds < 0) throw new Error('参数不能为负数');
+  if (upstream.restriction_hold_max_seconds < upstream.restriction_hold_base_seconds) throw new Error('退避上限不能小于首次暂停');
+  return upstream;
+}
+function renderRestrictPreview() {
+  const box = $('restrictPreview');
+  if (!box) return;
+  try {
+    const u = restrictCollect();
+    if (!u.restriction_hold_seconds) { box.textContent = '当前预览：域级暂停已关闭；命中 11140 的请求仍会立即停止换号。'; return; }
+    const cap = Math.min(u.restriction_hold_max_seconds, u.restriction_hold_seconds), seq = [];
+    let pause = Math.min(u.restriction_hold_base_seconds, cap);
+    for (let i = 0; i < 6; i++) {
+      if (!seq.includes(pause)) seq.push(pause);
+      if (pause >= cap) break;
+      pause = Math.min(pause * 2, cap);
+    }
+    const threshold = u.restriction_wave_div ? 'max(' + u.restriction_wave_min + '，可用号数 ÷ ' + u.restriction_wave_div + ')' : u.restriction_wave_min;
+    box.textContent = '当前预览：' + restrictDuration(u.restriction_wave_window_seconds) + '内同一域有 ' + threshold + ' 个不同账号受限即熔断；暂停 ' + seq.map(restrictDuration).join(' → ') + '。';
+  } catch (e) { box.textContent = e.message; }
+}
+function renderRestrictionStatus(st) {
+  const names = { cn: '国内版', global: '国际版' };
+  setHTML($('restrictStatus'), ['cn', 'global'].map(realm => {
+    const x = (st.realms || {})[realm] || {};
+    const value = x.paused ? '暂停 ' + restrictDuration(x.remaining_seconds) : '正常';
+    const meta = '窗口内 ' + (x.hits || 0) + '/' + (x.threshold || st.wave_min || 0) + ' · 可用 ' + (x.healthy || 0) + ' · 连续 ' + (x.streak || 0);
+    return '<div class="st"><span class="k">' + names[realm] + '</span><span class="v ' + (x.paused ? 'bad' : 'ok') + '">' + esc(value) + '</span><span class="k">' + esc(meta) + '</span></div>';
+  }).join(''));
+}
+async function loadRestriction(quiet = false) {
+  if (restrictLoading) return;
+  restrictLoading = true;
+  try {
+    const [cfgResp, status] = await Promise.all([api('config'), api('restriction')]);
+    const upstream = cfgResp.config?.upstream || {}, managed = new Set(cfgResp.environment_managed_fields || []);
+    if (!restrictDirty) {
+      for (const [id, [key, minutes]] of Object.entries(RESTRICT_FIELDS)) {
+        $(id).value = minutes ? restrictMinutes(upstream[key]) : String(upstream[key] ?? '');
+        $(id).disabled = managed.has('upstream.' + key);
+        $(id).title = $(id).disabled ? '由环境变量托管，面板保存不会覆盖运行值' : '';
+      }
+    }
+    renderRestrictionStatus(status);
+    renderRestrictPreview();
+    $('restrictNote').textContent = '运行中策略已加载';
+  } catch (e) {
+    $('restrictNote').textContent = '读取失败：' + e.message;
+    if (!quiet) toast(e.message, 'err');
+  } finally { restrictLoading = false; }
+}
+async function saveRestriction(ev) {
+  ev.preventDefault();
+  const btn = $('restrictSave');
+  btn.disabled = true;
+  try {
+    const upstream = restrictCollect();
+    const r = await api('config', { method: 'POST', body: JSON.stringify({ upstream }) });
+    if ((r.restart_required || []).some(f => f.startsWith('upstream.restriction_'))) throw new Error('服务端仍要求重启，请检查运行版本');
+    restrictDirty = false;
+    toast('风控熔断参数已保存并立即生效', 'ok');
+    await loadRestriction(true);
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
 async function releaseRestriction() {
   const btn = $('btnRestrictRelease'), note = $('restrictNote');
   if (btn) btn.disabled = true;
@@ -8569,6 +8692,7 @@ async function releaseRestriction() {
     if (note) note.textContent = realms.length
       ? '已解除：' + realms.map(k => (names[k] || k) + '（原剩余 ' + rel[k] + '）').join('、')
       : '当前没有域处于暂停';
+    await loadRestriction(true);
   } catch (e) {
     if (note) note.textContent = '解除失败：' + (e.message || e);
   } finally {
@@ -8579,6 +8703,16 @@ async function releaseRestriction() {
 /* 事件绑定放在本块末尾：前端测试会按函数边界切片跑 node 校验，
    绑定写在别人切片里会引用到尚未定义的函数（实测 packages 用例 ReferenceError）。 */
 if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
+if ($('restrictForm')) {
+  $('restrictForm').onsubmit = saveRestriction;
+  $('restrictForm').oninput = () => { restrictDirty = true; renderRestrictPreview(); };
+}
+if ($('restrictRecommended')) $('restrictRecommended').onclick = () => {
+  const values = { restrictHold: 30, restrictWindow: 15, restrictWaveMin: 3, restrictWaveDiv: 0, restrictHoldBase: 5, restrictHoldMax: 30, restrictCalm: 30 };
+  for (const [id, value] of Object.entries(values)) if (!$(id).disabled) $(id).value = value;
+  restrictDirty = true;
+  renderRestrictPreview();
+};
 if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
 if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
 

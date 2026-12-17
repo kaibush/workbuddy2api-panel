@@ -1,7 +1,6 @@
 package proxypool
 
 import (
-	"math/rand/v2"
 	"net/http"
 	"strings"
 )
@@ -15,7 +14,7 @@ import (
 // 注册的」。所以加号时要先钉一条出口，落盘后再把它写成该号的固定绑定
 // （见 panel 侧 bindLoginProxy）。
 
-// PickForLogin 从启用节点里随机挑一条给出站用，返回节点 ID；空串 = 池里一条启用
+// PickForLogin 从启用节点里挑当前固定绑定最少的一条给出站用（同数随机），返回节点 ID；空串 = 池里一条启用
 // 节点都没有（调用方按既有行为直连——没配代理的部署不该因此加不了号）。
 //
 // 优先「启用且健康」：健康是探测结论，直接用最省事。一条健康的都没有时**仍从启用
@@ -40,10 +39,10 @@ func (m *Manager) PickForLogin() string {
 		}
 	}
 	if len(healthy) > 0 {
-		return healthy[rand.IntN(len(healthy))]
+		return leastBoundNode(healthy, m.data.Bindings)
 	}
 	if len(enabled) > 0 {
-		return enabled[rand.IntN(len(enabled))]
+		return leastBoundNode(enabled, m.data.Bindings)
 	}
 	return ""
 }
