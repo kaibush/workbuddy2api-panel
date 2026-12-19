@@ -202,7 +202,6 @@
     "soft_cap_ratio": 0
   },
   "hosted_probe": {
-    "web_search_enabled": true,
     "timeout_seconds": 20,
     "effort": "low",
     "early_stop": true

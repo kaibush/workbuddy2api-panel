@@ -9464,26 +9464,24 @@ if ($('cfgBalanceBox')) {
 
 /* ── Fork 扩展区：托管工具探测保护（hosted_probe，热生效） ─────────────── */
 const HOSTED_PROBE_PRESETS = {
-  recommended: { web_search_enabled: true, timeout_seconds: 20, effort: 'low', early_stop: true },
-  default: { web_search_enabled: true, timeout_seconds: 0, effort: '', early_stop: false },
+  recommended: { timeout_seconds: 20, effort: 'low', early_stop: true },
+  default: { timeout_seconds: 0, effort: '', early_stop: false },
 };
 let hostedProbeDirty = false;
 
 function hostedProbeSame(left, right) {
-  return left.web_search_enabled === right.web_search_enabled && left.timeout_seconds === right.timeout_seconds &&
+  return left.timeout_seconds === right.timeout_seconds &&
     left.effort === right.effort && left.early_stop === right.early_stop;
 }
 function readHostedProbe() {
   const timeoutRaw = String($('hostedProbeTimeout').value ?? '').trim();
   return {
-    web_search_enabled: $('hostedProbeWebSearch').value !== 'false',
     timeout_seconds: timeoutRaw === '' ? NaN : Number(timeoutRaw),
     effort: String($('hostedProbeEffort').value || ''),
     early_stop: $('hostedProbeEarlyStop').value !== 'false',
   };
 }
 function fillHostedProbe(values) {
-  $('hostedProbeWebSearch').value = values.web_search_enabled === false ? 'false' : 'true';
   $('hostedProbeTimeout').value = String(values.timeout_seconds ?? 0);
   $('hostedProbeEffort').value = values.effort || '';
   $('hostedProbeEarlyStop').value = values.early_stop ? 'true' : 'false';
@@ -9492,15 +9490,11 @@ function renderHostedProbeHint(pendingNotice) {
   const hint = $('hostedProbeHint');
   if (!hint) return;
   const values = readHostedProbe();
-  let summary;
-  if (!values.web_search_enabled) summary = '当前：托管 web_search 已关闭，声明 web_search 的请求不做探测、直接进入对话';
-  else {
-    let modeLabel = '自定义';
-    if (hostedProbeSame(values, HOSTED_PROBE_PRESETS.recommended)) modeLabel = '推荐保护';
-    else if (hostedProbeSame(values, HOSTED_PROBE_PRESETS.default)) modeLabel = '原版默认（无保护）';
-    summary = '当前：' + modeLabel + '（探测超时 ' + (values.timeout_seconds > 0 ? values.timeout_seconds + ' 秒' : '不限') +
-      ' · 档位 ' + (values.effort || '沿用请求') + ' · 提前结束' + (values.early_stop ? '开启' : '关闭') + '）';
-  }
+  let modeLabel = '自定义';
+  if (hostedProbeSame(values, HOSTED_PROBE_PRESETS.recommended)) modeLabel = '推荐保护';
+  else if (hostedProbeSame(values, HOSTED_PROBE_PRESETS.default)) modeLabel = '原版默认（无保护）';
+  const summary = '当前：' + modeLabel + '（探测超时 ' + (values.timeout_seconds > 0 ? values.timeout_seconds + ' 秒' : '不限') +
+    ' · 档位 ' + (values.effort || '沿用请求') + ' · 提前结束' + (values.early_stop ? '开启' : '关闭') + '）';
   hint.textContent = pendingNotice ? summary + ' — ' + pendingNotice : summary;
 }
 async function loadHostedProbe() {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -188,28 +187,5 @@ func TestHostedProbeGuardWithoutTimeoutKeepsContext(t *testing.T) {
 	defer cancel()
 	if _, hasDeadline := ctx.Deadline(); hasDeadline {
 		t.Fatal("未配置超时不应加 deadline")
-	}
-}
-
-func TestWebSearchDisabledSkipsProbe(t *testing.T) {
-	useHostedProbePolicy(t, HostedProbePolicy{WebSearchDisabled: true})
-	fake := &searchToolFake{}
-	handler := newSearchToolHandler(fake)
-	// 关闭后不再有探测轮：第一次 chat 就是最终答案。
-	fake.chatCalls = 1
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(
-		messagesBodyWithTools(`{"type":"web_search_20250305","name":"web_search"}`))))
-
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if fake.chatCalls != 2 || len(fake.searchQ) != 0 {
-		t.Fatalf("关闭托管 web_search 后应只有 1 次 chat、0 次检索：chat=%d search=%v", fake.chatCalls-1, fake.searchQ)
-	}
-	var final map[string]any
-	_ = decodeJSON(fake.chatBodies[0], &final)
-	if bodyHasTool(final, "web_search") {
-		t.Fatalf("最终调用不应带 web_search 声明: %v", final["tools"])
 	}
 }

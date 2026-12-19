@@ -21,7 +21,6 @@ func TestHostedProbeCardStaysOutsideConfigForm(t *testing.T) {
 	}
 	card := html[boxIdx:formIdx]
 	for _, marker := range []string{
-		`id="hostedProbeWebSearch"`,
 		`id="hostedProbeTimeout"`,
 		`id="hostedProbeEffort"`,
 		`id="hostedProbeEarlyStop"`,
@@ -33,6 +32,9 @@ func TestHostedProbeCardStaysOutsideConfigForm(t *testing.T) {
 		if !strings.Contains(card, marker) {
 			t.Errorf("卡片缺少 %s", marker)
 		}
+	}
+	if strings.Contains(card, `hostedProbeWebSearch`) {
+		t.Error("hosted_probe 卡片不应保留重复的 web_search 开关（已对齐上游 features.hosted_web_search_enabled）")
 	}
 	if strings.Contains(card, ` name="`) {
 		t.Error("卡片控件不应带 name 属性（避免进入 CFG_MAP）")
@@ -51,7 +53,6 @@ const src = fs.readFileSync('app.js', 'utf8');
 
 const nodes = {
   hostedProbeBox: { addEventListener() {} },
-  hostedProbeWebSearch: { value: 'true' },
   hostedProbeTimeout: { value: '0', focus() {} },
   hostedProbeEffort: { value: '' },
   hostedProbeEarlyStop: { value: 'false' },
@@ -68,7 +69,7 @@ const inert = new Proxy(function () {}, {
   has() { return true; },
 });
 const calls = [];
-const reply = { config: { hosted_probe: { web_search_enabled: false, timeout_seconds: 45, effort: 'medium', early_stop: false } }, restart_required: [], environment_managed_fields: [] };
+const reply = { config: { hosted_probe: { timeout_seconds: 45, effort: 'medium', early_stop: false } }, restart_required: [], environment_managed_fields: [] };
 const sandbox = new Proxy({
   location: { hash: '#config' },
   history: { replaceState() {} },
@@ -101,13 +102,13 @@ vm.createContext(sandbox);
 vm.runInContext("'use strict';\n" + src, sandbox, { filename: 'app.js' });
 
 function snapshot() {
-  return [nodes.hostedProbeWebSearch.value, nodes.hostedProbeTimeout.value, nodes.hostedProbeEffort.value, nodes.hostedProbeEarlyStop.value].join('|');
+  return [nodes.hostedProbeTimeout.value, nodes.hostedProbeEffort.value, nodes.hostedProbeEarlyStop.value].join('|');
 }
 
 nodes.btnHostedProbeDefault.onclick();
-if (snapshot() !== 'true|0||false') throw new Error('default preset mismatch: ' + snapshot());
+if (snapshot() !== '0||false') throw new Error('default preset mismatch: ' + snapshot());
 nodes.btnHostedProbeRecommended.onclick();
-if (snapshot() !== 'true|20|low|true') throw new Error('recommended preset mismatch: ' + snapshot());
+if (snapshot() !== '20|low|true') throw new Error('recommended preset mismatch: ' + snapshot());
 if (!nodes.hostedProbeHint.textContent.includes('推荐保护')) throw new Error('hint: ' + nodes.hostedProbeHint.textContent);
 
 calls.length = 0;
@@ -118,11 +119,11 @@ Promise.resolve(nodes.btnHostedProbeSave.onclick()).then(() => {
   const keys = Object.keys(body);
   if (keys.length !== 1 || keys[0] !== 'hosted_probe') throw new Error('payload must only carry hosted_probe: ' + keys);
   const probe = body.hosted_probe;
-  if (probe.web_search_enabled !== true || probe.timeout_seconds !== 20 || probe.effort !== 'low' || probe.early_stop !== true) {
+  if (Object.hasOwn(probe, 'web_search_enabled') || probe.timeout_seconds !== 20 || probe.effort !== 'low' || probe.early_stop !== true) {
     throw new Error('unexpected payload: ' + JSON.stringify(body));
   }
-  if (snapshot() !== 'false|45|medium|false') throw new Error('card should reload saved values: ' + snapshot());
-  if (!nodes.hostedProbeHint.textContent.includes('已关闭')) throw new Error('hint after reload: ' + nodes.hostedProbeHint.textContent);
+  if (snapshot() !== '45|medium|false') throw new Error('card should reload saved values: ' + snapshot());
+  if (!nodes.hostedProbeHint.textContent.includes('自定义')) throw new Error('hint after reload: ' + nodes.hostedProbeHint.textContent);
 
   nodes.hostedProbeTimeout.value = '1.5';
   calls.length = 0;

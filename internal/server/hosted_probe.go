@@ -1,8 +1,9 @@
 // hosted_probe.go 托管工具探测轮的保护策略（fork 扩展，独立于 searchtool.go）。
 //
 // 探测轮在向客户端写出任何字节之前同步执行；模型一次性输出长正文或大段工具参数时，
-// 整轮聚合可能超过反向代理的首包超时（Cloudflare 524）。这里提供四个可热更新的开关：
-// 关闭托管 web_search、探测超时、探测档位、探测提前结束。零值等同上游原版行为。
+// 整轮聚合可能超过反向代理的首包超时（Cloudflare 524）。这里提供三个可热更新的保护项：
+// 探测超时、探测档位、探测提前结束（web_search 启停统一使用上游 features.hosted_web_search_enabled）。
+// 零值等同上游原版行为。
 package server
 
 import (
@@ -23,10 +24,9 @@ import (
 
 // HostedProbePolicy 托管工具探测策略。零值 = 上游原版行为。
 type HostedProbePolicy struct {
-	WebSearchDisabled bool
-	Timeout           time.Duration
-	Effort            string
-	EarlyStop         bool
+	Timeout   time.Duration
+	Effort    string
+	EarlyStop bool
 }
 
 // hostedProbeContentBudget 模型在调用托管工具前允许输出的正文字符数；超过即判定本轮不调用。
@@ -44,10 +44,6 @@ func loadHostedProbePolicy() HostedProbePolicy {
 		return *policy
 	}
 	return HostedProbePolicy{}
-}
-
-func hostedWebSearchOff() bool {
-	return loadHostedProbePolicy().WebSearchDisabled
 }
 
 func hostedProbeGuard(ctx context.Context) (context.Context, context.CancelFunc) {

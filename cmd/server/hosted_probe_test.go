@@ -30,21 +30,36 @@ func TestHostedProbeDefaults(t *testing.T) {
 }
 
 func TestHostedProbePartialKeepsOtherDefaults(t *testing.T) {
-	cfg, err := ParseConfig([]byte(`{"hosted_probe":{"web_search_enabled":false,"effort":" HIGH "}}`))
+	cfg, err := ParseConfig([]byte(`{"hosted_probe":{"effort":" HIGH "}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	probe := cfg.HostedProbe
-	if probe.WebSearchEnabled || probe.Effort != "high" || probe.TimeoutSeconds != 20 || !probe.EarlyStop {
+	if probe.Effort != "high" || probe.TimeoutSeconds != 20 || !probe.EarlyStop {
 		t.Fatalf("partial = %+v", probe)
 	}
-	if !hostedProbePolicyOf(cfg).WebSearchDisabled {
-		t.Fatal("web_search_enabled=false 应映射为 WebSearchDisabled")
+}
+
+func TestLegacyHostedProbeWebSearchMigratesToUpstreamFeature(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`{"hosted_probe":{"web_search_enabled":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Features.HostedWebSearchEnabled {
+		t.Fatal("旧配置 hosted_probe.web_search_enabled=false 应映射到 features.hosted_web_search_enabled=false")
+	}
+
+	explicit, err := ParseConfig([]byte(`{"features":{"hosted_web_search_enabled":true},"hosted_probe":{"web_search_enabled":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !explicit.Features.HostedWebSearchEnabled {
+		t.Fatal("显式配置的 features.hosted_web_search_enabled=true 应优先于旧字段")
 	}
 }
 
 func TestHostedProbeUpstreamOriginalBehaviour(t *testing.T) {
-	cfg, err := ParseConfig([]byte(`{"hosted_probe":{"web_search_enabled":true,"timeout_seconds":0,"effort":"","early_stop":false}}`))
+	cfg, err := ParseConfig([]byte(`{"hosted_probe":{"timeout_seconds":0,"effort":"","early_stop":false}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +96,7 @@ func TestSaveConfigHotAppliesHostedProbeWithoutRestart(t *testing.T) {
 	sched := scheduler.New(scheduler.Config{Pool: accounts, Upstream: client})
 	gateway := server.NewHandler(server.Config{Pool: accounts, Upstream: client})
 
-	raw := []byte(`{"hosted_probe":{"web_search_enabled":false,"timeout_seconds":45,"effort":"medium","early_stop":false}}`)
+	raw := []byte(`{"hosted_probe":{"timeout_seconds":45,"effort":"medium","early_stop":false}}`)
 	restartFields, err := saveConfig(raw, path, live, accounts, client, sched, gateway, nil, cfg)
 	if err != nil {
 		t.Fatalf("saveConfig failed: %v", err)
@@ -93,7 +108,7 @@ func TestSaveConfigHotAppliesHostedProbeWithoutRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := hostedProbeConfig{WebSearchEnabled: false, TimeoutSeconds: 45, Effort: "medium", EarlyStop: false}
+	want := hostedProbeConfig{TimeoutSeconds: 45, Effort: "medium", EarlyStop: false}
 	if saved.HostedProbe != want {
 		t.Fatalf("saved = %+v, want %+v", saved.HostedProbe, want)
 	}
