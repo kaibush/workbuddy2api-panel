@@ -102,14 +102,20 @@ func TestAccountDetailEndpoint(t *testing.T) {
 func TestAccountDetailFrontendMarkers(t *testing.T) {
 	html := readPanelFile(t, "index.html")
 	js := readPanelFile(t, "app.js")
+	ext := readPanelFile(t, "fork_ext.js")
 	for _, marker := range []string{`id="thAccImported"`, "导入时间", `id="accDetailVeil"`, `id="accDetailBody"`} {
 		if !strings.Contains(html, marker) {
 			t.Errorf("index.html missing marker %q", marker)
 		}
 	}
-	for _, marker := range []string{`data-a="detail"`, "openAccountDetail(", "s.imported_at", "accImportSort"} {
+	for _, marker := range []string{`data-a="detail"`, "s.imported_at"} {
 		if !strings.Contains(js, marker) {
 			t.Errorf("app.js missing marker %q", marker)
+		}
+	}
+	for _, marker := range []string{"accImportSort", "renderAccountDetail(", "openAccountDetail(", `button[data-a="detail"]`} {
+		if !strings.Contains(ext, marker) {
+			t.Errorf("fork_ext.js missing marker %q", marker)
 		}
 	}
 }

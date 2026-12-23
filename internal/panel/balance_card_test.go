@@ -70,6 +70,7 @@ func TestAppJSBalancePresetsAndPartialSave(t *testing.T) {
 const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync('app.js', 'utf8');
+const extSrc = fs.readFileSync('fork_ext.js', 'utf8');
 
 function mkInput(name, value = '') {
   return {
@@ -133,6 +134,7 @@ sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 vm.runInContext("'use strict';\n" + src, sandbox, { filename: 'app.js' });
+vm.runInContext("'use strict';\n" + extSrc, sandbox, { filename: 'fork_ext.js' });
 
 nodes.btnBalanceRecommended.onclick();
 if (fields.selection_strategy.value !== 'least_loaded' ||

@@ -149,7 +149,7 @@ async function api(path, opts = {}) {
   const k = localStorage.getItem(LS_KEY);
   if (k) h['Authorization'] = 'Bearer ' + k;
   if (opts.body) h['Content-Type'] = 'application/json';
-  const r = await fetch('/panel/api/' + path, Object.assign({}, opts, { headers: h }));
+  const r = await fetch('api/' + path, Object.assign({}, opts, { headers: h }));
   // status 挂到错误上：调用方靠它区分「可重试的抖动」与「重试无意义的终态」
   // （登录轮询据此决定继续等 OAuth 还是提示重新发起）。
   if (r.status === 401) { openKey(); const e = new Error('密钥无效或未填写'); e.status = 401; throw e; }
@@ -593,7 +593,7 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', restriction: '风控熔断', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', agents: '客户端接入', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
   if (v === 'events') {
     v = 'logs';
@@ -612,7 +612,6 @@ function go(v) {
   if (v === 'modellimits') loadModelLimits();
   if (v === 'config') loadConfig();
   if (v === 'proxies') loadProxies();
-  if (v === 'restriction') loadRestriction();
   // 切到日志视图：本地窗口为空（首次）时全量拉一次；已有窗口则继续增量。
   // 注意**不要**在每次切视图时 resetLogWindow()——那会把增量游标清掉，下一轮
   // 又变成全量拉，白白丢掉增量带来的收益。
@@ -1274,6 +1273,12 @@ async function loadOverview(quiet) {
     }
     // 到期提醒随首页统计一起刷新：只用响应里已有的最早到期快照，零上游请求。
     renderExpirySnapshot(d);
+    // 模型规则页的账号表吃同一份 overview 快照：到期列随刷新重算；自动档在本轮刷新
+    // 渲染完成后才跑（点控件本身不立即执行，避免与下一轮轮询连跑两次）。
+    if (view === 'modelrules' && $('mrAccBody')) {
+      renderRuleAccounts();
+      mrAutoTick();
+    }
   } catch (e) {
     // 轮询（quiet）时也留痕：渲染异常被静默吞掉的表现就是「统计正常、表格空白」
     console.error('[panel] 首页刷新失败', e);
@@ -1402,7 +1407,6 @@ $('accBody').addEventListener('click', async ev => {
   const u = b.dataset.u, a = b.dataset.a;
   // 行内「备注」打开编辑器（备注 / 分组都存服务端，保存时才提交改动行）：提前返回，
   // 跳过下面的 disable 与 confirm。
-  if (a === 'detail') { openAccountDetail(u); return; }
   if (a === 'remark') { openRemarks(u); return; }
   if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
   if (a === 'disable' && !confirm('禁用后该账号不再参与选号（保号任务默认也跳过），需手动解冻才能恢复。若只是想临时让位、仍要保号，请改用「暂停选号」。确认禁用？')) return;
@@ -1507,7 +1511,7 @@ $('btnAccExport').onclick = async () => {
     const h = {};
     const k = localStorage.getItem(LS_KEY);
     if (k) h['Authorization'] = 'Bearer ' + k;
-    const r = await fetch('/panel/api/accounts/export', { headers: h });
+    const r = await fetch('api/accounts/export', { headers: h });
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ('HTTP ' + r.status)); }
     const url = URL.createObjectURL(await r.blob());
     const a = document.createElement('a');
@@ -1793,7 +1797,7 @@ async function loadModels(force) {
     const [d, pr, st, rm] = await Promise.all([
       api('models' + (force ? '?refresh=1' : '')),
       api('model_probes').catch(() => ({})),
-      api('status').catch(() => ({})),
+      api('overview').catch(() => ({})),
       api('request_metrics').catch(() => ({})),
     ]);
     mdAll = d.models || [];
@@ -2027,7 +2031,12 @@ function mdRowHtml(m, pr) {
     '<div style="margin-top:4px">' + (mdTestResults[m.id] || '') +
     '<button class="xs ghost" type="button" data-test-id="' + esc(m.id) +
     '" title="用指定账号发一条最小对话：只看这一次能不能通，不动选号/冷却/权重">测</button></div></td>';
-  return '<tr' + (m.hidden ? ' class="md-off"' : '') + '><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
+  const copyBtn = '<button class="mid-copy" type="button" data-copy-id="' + esc(m.id) +
+    '" title="复制模型 ID" aria-label="复制模型 ID ' + esc(m.id) + '">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+    '<rect x="9" y="9" width="12" height="12" rx="2"/>' +
+    '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
+  return '<tr' + (m.hidden ? ' class="md-off"' : '') + '><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + copyBtn + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
     '<td class="num">' + rateCell(m) + '</td>' + gw +
     '<td>' + (m.default_effort && !m.image_generation ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
     '<td class="efs" style="white-space:normal">' + effs + '</td>' +
@@ -2096,9 +2105,18 @@ async function saveGatewayEffort(sel) {
   } finally { sel.disabled = false; }
 }
 
+// 行内「复制模型 ID」：图标按钮委托到表体，走 copyText（远程 http 面板降级 execCommand）；
+// 命中即 return，不落入下面的「测」分支。
 // 行内「测」（issue #334）：点一下出「账号下拉 + 发」，选中的账号发一条最小对话。
 // 服务端是旁路观测——不动选号、冷却、权重，所以这次失败不会影响真实流量。
 $('mdBody').addEventListener('click', async ev => {
+  const cp = ev.target.closest('button[data-copy-id]');
+  if (cp) {
+    const id = cp.dataset.copyId;
+    try { await copyText(id); toast('已复制模型 ID：' + id, 'ok'); }
+    catch (e) { toast('复制失败，请手动选择模型 ID：' + id, 'err'); }
+    return;
+  }
   const btn = ev.target.closest('button[data-test-id]');
   if (!btn) return;
   const id = btn.dataset.testId;
@@ -2588,7 +2606,7 @@ function fmtBytes(bytes) {
  * 所以先 HEAD 一次拿状态码，非 2xx 就读回错误文案弹出来。 */
 $('btnLogExport').onclick = async () => {
   const days = $('logExportDays').value || '3';
-  const url = '/panel/api/logs/export?days=' + encodeURIComponent(days);
+  const url = 'api/logs/export?days=' + encodeURIComponent(days);
   try {
     const resp = await fetch(url, {method: 'HEAD'});
     if (!resp.ok) {
@@ -2663,6 +2681,7 @@ const CFG_MAP = {
   credit_floor: ['pool', 'credit_floor'], credit_floor_max_rate: ['pool', 'credit_floor_max_rate'],
   prefer_expiring: ['pool', 'prefer_expiring'], expiring_soon: ['pool', 'expiring_soon'],
   expiring_today_first: ['pool', 'expiring_today_first'],
+  expiring_first_days: ['pool', 'expiring_first_days'],
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
@@ -2688,6 +2707,8 @@ const CFG_MAP = {
   redact_words: ['features', 'redact_words'],
   redact_allow: ['features', 'redact_allow'],
   embeddings_enabled: ['features', 'embeddings_enabled'],
+  tts_enabled: ['features', 'tts_enabled'],
+  asr_enabled: ['features', 'asr_enabled'],
   three_d_enabled: ['features', 'three_d_enabled'],
   hosted_web_search_enabled: ['features', 'hosted_web_search_enabled'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
@@ -2808,6 +2829,8 @@ function collectConfig() {
     let v;
     if (el.type === 'checkbox') v = el.checked;
     else if (el.type === 'number') { v = el.value.trim() === '' ? undefined : Number(el.value); }
+    // 硬路由窗口天数是 <select>，但后端字段是整数：显式转 Number（与 number 输入同口径）。
+    else if (name === 'expiring_first_days') { v = el.value.trim() === '' ? undefined : Number(el.value); }
     else {
       const raw = el.value.trim();
       // 逗号/空白分隔的列表字段：空 = 显式清空黑名单（空数组照发，否则删不掉条目）。
@@ -2843,7 +2866,7 @@ function collectConfig() {
    出站节拍三个字段的默认值就是 "0"。 */
 const DURATION_RE = /^(0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+)$/;
 const DURATION_FIELDS = ['soft_rate', 'soft_rate_max', 'breaker_cooldown', 'breaker_cooldown_max',
-  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'balance_window', 'expiring_soon', 'ttl', 'session_active_window',
+  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'balance_window', 'expiring_soon', 'ttl',
   'keepalive_refresh_window', 'min_dispatch_interval', 'min_dispatch_jitter', 'dispatch_max_wait'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {
@@ -3180,7 +3203,7 @@ function postImport(dryRun) {
   const h = {};
   const k = localStorage.getItem(LS_KEY);
   if (k) h['Authorization'] = 'Bearer ' + k;
-  return fetch('/panel/api/import/cockpit', { method: 'POST', body: fd, headers: h })
+  return fetch('api/import/cockpit', { method: 'POST', body: fd, headers: h })
     .then(async r => {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
@@ -3238,10 +3261,11 @@ function refreshVisible() {
   }
   else if (view === 'logs') { loadOverview(true); loadLogs(); }
   else if (view === 'proxies') loadProxies(true);
-  else if (view === 'restriction') loadRestriction(true);
   else if (view === 'taskscenter') { loadOverview(true); reattachQueueView(); }
   // 模型限流映射页的数字是实时额度，同样只在它可见时刷；quiet=true 保住上一屏。
   else if (view === 'modellimits') { loadOverview(true); loadModelLimits(true); }
+  // 模型规则页也要刷 overview（到期列吃账户快照，自动档靠这轮刷新触发）。
+  else if (view === 'modelrules') { loadOverview(true); }
 }
 // startPolling（重）建轮询定时器。间隔取 pollIntervalMs（服务端配置可调）；
 // pollAutoRefresh=false（配置为负）时不开表——只在用户手动操作时更新。
@@ -4627,23 +4651,35 @@ function renderUsageSpeedChart(series) {
            '" text-anchor="start">均值 ' + fmtRate(avg) + '</text>';
   }
 
-  // 折线：无观测处断开（不跨空档连线），每点小圆点带 <title> 悬停看明细。
+  // 折线：无观测处（该小时无非流式请求，后端 AvgTPS=0）不画 0 tok/s，改画淡虚线
+  // 连两侧端点——时序未断一眼可见，且虚线 ≠ 实测（不冒充「很慢」）。每点小圆点带 <title> 悬停看明细。
   // 用 smoothPath（Fritsch–Carlson 单调保形，和余额图同一套）而不是 polyline：
   // 72 个点铺 1200px 每点 16px，折线拐角会看起来"尖"；单调保形保证极值点
   // 切线=0 → 峰值不被削、也不出现过冲（不会把真实跳变画小或画大）。
-  let seg = [];
+  let seg = [], lastValid = null, sawGap = false, gapCount = 0;
   const flush = () => {
     if (seg.length > 1) out += '<path class="speedline" d="' + smoothPath(seg) + '"/>';
     seg = [];
   };
   for (const p of pts) {
-    if (p.rate === null) { flush(); continue; }
+    if (p.rate === null) { flush(); if (lastValid) sawGap = true; continue; }
     const x = Number(xOf(p.t).toFixed(1)), y = Number(yOf(p.rate).toFixed(1));
+    if (sawGap && lastValid) {
+      out += '<line class="speedgap" x1="' + lastValid.x.toFixed(1) + '" y1="' + lastValid.y.toFixed(1) +
+             '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '"/>';
+      gapCount++;
+    }
+    sawGap = false;
+    lastValid = { x: x, y: y };
     seg.push({ x: x, y: y });
     out += '<circle class="speeddot" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.8"><title>' +
            esc(p.raw) + '  ' + fmtRate(p.rate) + ' / ' + p.req + ' 次</title></circle>';
   }
   flush();
+  if (note && gapCount) {
+    note.textContent += ' · 空档 ' + gapCount + ' 段（虚线 = 该小时无非流式速率样本）';
+    note.title = note.textContent;
+  }
 
   // 峰值标注
   {
@@ -4823,11 +4859,6 @@ function pkExpiryMs(p) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function pkCreditOpacity(days) {
-  if (days == null || !Number.isFinite(Number(days))) return 1;
-  return 0.25 + 0.75 * Math.max(0, Math.min(29, Number(days) - 1)) / 29;
-}
-
 function pkExpiryText(expiresAt) {
   if (!expiresAt) return '无到期时间';
   const diff = expiresAt - Date.now();
@@ -4873,79 +4904,373 @@ function pkAccountSegments(a, now) {
   });
 }
 
-// summarizeCreditDays 对齐 WorkDaddy：按精确剩余天数逐行聚合，无有效到期时间的余额
-// 不进入图表，也不猜测到期日。账号内先按总余额约束逐包金额，避免上游重复记录膨胀。
-function summarizeCreditDays(list, now) {
-  const buckets = new Map();
-  let unavailable = 0;
-  for (const a of list || []) {
-    if (a.error || !Number.isFinite(Number(a.remain))) {
-      unavailable++;
-      continue;
-    }
-    for (const segment of pkAccountSegments(a, now)) {
-      if (segment.days == null) continue;
-      let row = buckets.get(segment.days);
-      if (!row) {
-        row = { days: segment.days, credits: 0, segments: [] };
-        buckets.set(segment.days, row);
-      }
-      row.credits += segment.amount;
-      row.segments.push(segment);
-    }
-  }
-  const rows = [...buckets.values()].sort((a, b) => a.days - b.days);
-  for (const row of rows) {
-    row.segments.sort((a, b) =>
-      (a.expiresAt || Infinity) - (b.expiresAt || Infinity) ||
-      a.accountName.localeCompare(b.accountName) ||
-      a.source.localeCompare(b.source));
-  }
-  return { rows, accountCount: (list || []).length, unavailable };
+// ── 积分到期分布（账号 × 剩余天数矩阵）──────────────────────────────────
+// 数据口径与「积分构成」逐包明细一致：pkAccountSegments 在账号内按总余额钳制，
+// 无到期时间的永不过期余额不进入到期分布；剩余天数 ceil 到天，已到期统一记 0。
+// 行 = 账号，列 = 剩余天数，格子 = 该账号在该桶的到期积分；另出合计列、
+// 合计行与累计行。图例点击筛除账号，顶部切换账号域，悬浮格子看批次明细。
+const PK_EXPIRY_REALMS = [['all', '全部'], ['cn', '国内'], ['global', '国外']];
+const pkHiddenUids = new Set();
+
+function pkExpiryRealmValue() {
+  const v = prefGet('pkExpiryRealm');
+  return PK_EXPIRY_REALMS.some(r => r[0] === v) ? v : 'all';
 }
 
-function renderExpiryDistribution(list, now) {
-  const summary = summarizeCreditDays(list, now);
-  const colors = pkAccountColorMap(list);
-  const rows = summary.rows.map(row => {
-    const total = row.credits || 1;
-    const nodes = row.segments.map(segment => {
-      const color = colors.get(segment.uid) || 'var(--accent)';
-      const title = segment.source + '\n' + fmtTok(segment.amount) + ' 积分\n到期时间 ' +
-        pkExpiryDateTime(segment.expiresAt) + '（' + pkExpiryText(segment.expiresAt) + '）\n' +
-        remarkText(segment.uid, segment.accountName);
-      return '<span class="pk-expiry-seg" style="--seg-color:' + color +
-        ';opacity:' + pkCreditOpacity(segment.days).toFixed(5) +
-        ';flex:' + Math.max(0.008, segment.amount / total).toFixed(4) +
-        ' 1 0" title="' + esc(title) + '" aria-label="' + esc(title) + '"></span>';
+function pkExpiryBuckets(list, now, hidden) {
+  const hide = hidden instanceof Set ? hidden : null;
+  const map = new Map();
+  let unavailable = 0, total = 0;
+  for (const a of list || []) {
+    if (!a || a.error || !Number.isFinite(Number(a.remain))) { unavailable++; continue; }
+    for (const s of pkAccountSegments(a, now)) {
+      if (!Number.isFinite(s.amount) || s.amount <= 0) continue;
+      if (s.expiresAt == null) continue;
+      if (hide && hide.has(String(s.uid))) continue;
+      const key = 'd' + s.days;
+      let row = map.get(key);
+      if (!row) {
+        row = { key: key, days: s.days, credits: 0, segments: [] };
+        map.set(key, row);
+      }
+      row.credits += s.amount;
+      row.segments.push(s);
+      total += s.amount;
+    }
+  }
+  const rows = [...map.values()].sort((a, b) => a.days - b.days);
+  const accMap = new Map();
+  for (const row of rows) {
+    for (const seg of row.segments) {
+      let a = accMap.get(seg.uid);
+      if (!a) {
+        a = { uid: seg.uid, name: seg.accountName, total: 0, cells: new Map(), segs: new Map() };
+        accMap.set(seg.uid, a);
+      }
+      a.cells.set(row.key, (a.cells.get(row.key) || 0) + seg.amount);
+      const bucketSegs = a.segs.get(row.key) || [];
+      bucketSegs.push(seg);
+      a.segs.set(row.key, bucketSegs);
+      a.total += seg.amount;
+    }
+  }
+  const accounts = [...accMap.values()].sort((x, y) =>
+    y.total - x.total || x.name.localeCompare(y.name));
+  let maxCell = 0;
+  for (const a of accounts) {
+    for (const v of a.cells.values()) if (v > maxCell) maxCell = v;
+    let run = 0;
+    a.cumByRow = rows.map(row => {
+      run += (a.cells.get(row.key) || 0);
+      return run;
+    });
+  }
+  return { rows: rows, total: total, unavailable: unavailable, accounts: accounts, maxCell: maxCell };
+}
+
+function pkBucketLabel(row) { return row.days === 0 ? '已到期' : String(row.days); }
+function pkBucketCaption(row) { return row.days === 0 ? '已到期' : '剩余 ' + row.days + ' 天'; }
+function pkSegExpiry(seg) {
+  return pkExpiryDateTime(seg.expiresAt).slice(0, 16) + '（' + pkExpiryText(seg.expiresAt) + '）';
+}
+/* pkTipAttrs 把提示内容挂到元素属性上，由 #pkExpiry 上的事件委托渲染成 .pk-tip。 */
+function pkTipAttrs(title, value, sub, color, list) {
+  let s = ' data-tip-title="' + esc(title) + '"';
+  if (value) s += ' data-tip-value="' + esc(value) + '"';
+  if (sub) s += ' data-tip-sub="' + esc(sub) + '"';
+  if (color) s += ' data-tip-color="' + esc(color) + '"';
+  if (list && list.length) s += ' data-tip-list="' + esc(JSON.stringify(list)) + '"';
+  return s;
+}
+/* 批次明细：同一账号同一桶里的积分包按到期时间升序，供提示展开。 */
+function pkBatchList(segs) {
+  return (segs || []).slice().sort((x, y) =>
+    x.expiresAt - y.expiresAt || y.amount - x.amount).map(seg => ({
+      amount: fmtTok(seg.amount),
+      source: seg.source,
+      at: pkExpiryDateTime(seg.expiresAt).slice(0, 16),
+    }));
+}
+/* 等宽字体下估算额度列宽：ASCII 记 1ch，中文等全角字符记 2ch。 */
+function pkTextWidth(s) {
+  let n = 0;
+  for (const ch of String(s == null ? '' : s)) n += ch.charCodeAt(0) > 127 ? 2 : 1;
+  return n;
+}
+
+function pkMatrixHtml(data, colors) {
+  const rows = data.rows;
+  const accounts = data.accounts;
+  let maxCell = 0;
+  for (const a of accounts) {
+    for (const r of rows) {
+      const v = a.cells.get(r.key) || 0;
+      if (v > maxCell) maxCell = v;
+    }
+  }
+  maxCell = maxCell || 1;
+  // 三套独立热力：矩阵格子按最大格值、右侧合计列按最大账号总额、底部合计行按最大列合计，
+  // 各自用自己的上限归一化，三者互不牵连。合计两块走独立灰阶，避免被看成某个账号的颜色。
+  const maxRow = Math.max(1, ...accounts.map(a => a.total));
+  const maxCol = Math.max(1, ...rows.map(r => r.credits));
+  const SUM_HEAT = 'var(--heat-gray)';
+  const heat = (color, v, max) => {
+    const ratio = Math.min(1, Math.sqrt(v / max));
+    return 'color-mix(in srgb, ' + color + ' ' + (12 + Math.round(ratio * 60)) + '%, transparent)';
+  };
+  if (!accounts.length) return '<div class="pk-expiry-empty">没有会到期的积分</div>';
+  // 两级表头：分组标题「剩余天数」跨所有天数列，「账号」「合计」各跨两行。
+  const head = '<tr><th class="mx-name" rowspan="2">账号</th>' +
+    '<th class="mx-group" colspan="' + rows.length + '">剩余天数</th>' +
+    '<th class="mx-sum" rowspan="2">合计</th></tr><tr>' +
+    rows.map(r => '<th>' + esc(pkBucketLabel(r)) + '</th>').join('') + '</tr>';
+  const body = accounts.map(a => {
+    const color = colors.get(a.uid) || '#4f8cff';
+    const cells = rows.map(row => {
+      const v = a.cells.get(row.key) || 0;
+      if (!(v > 0)) return '<td class="mx-zero">·</td>';
+      const bg = heat(color, v, maxCell);
+      const segs = a.segs.get(row.key) || [];
+      let earliest = null;
+      for (const seg of segs) {
+        if (seg.expiresAt != null && (earliest == null || seg.expiresAt < earliest)) earliest = seg.expiresAt;
+      }
+      const when = earliest != null
+        ? '最早 ' + pkExpiryDateTime(earliest).slice(0, 10)
+        : '无到期时间';
+      return '<td class="mx-cell" style="background:' + esc(bg) + '"' +
+        pkTipAttrs(remarkText(a.uid, a.name), fmtTok(v) + ' 积分',
+          pkBucketCaption(row) + ' · ' + when + (segs.length > 1 ? ' · ' + segs.length + ' 个批次' : ''),
+          color, pkBatchList(segs)) + '>' + esc(fmtTok(v)) + '</td>';
     }).join('');
-    // 每段金额默认只在 hover 的 title 里，行尾只有该日合计（issue #294：段宽接近时
-    // 27 和 30 分不出）。9px 高的色条塞不下常驻文字，故把行做成 <details>：点开
-    // 该行就给全部段落的账号/来源/金额/到期，一次点击替代逐段悬停；不加按钮、不加
-    // 状态，summary 由浏览器自带开关。
-    const detail = row.segments.map(segment => {
-      const color = colors.get(segment.uid) || 'var(--accent)';
-      return '<div><i style="background:' + color + '"></i><b>' + esc(fmtTok(segment.amount)) +
-        '</b><span>' + remarkName(segment.uid, esc(segment.accountName)) + ' · ' + esc(segment.source) + ' · ' +
-        esc(pkExpiryDateTime(segment.expiresAt)) + '</span></div>';
-    }).join('');
-    return '<details class="pk-expiry-row">' +
-      '<summary><span>' + esc(row.days === 0 ? '已到期' : row.days + ' 天') + '</span>' +
-      '<div class="pk-expiry-track">' + nodes + '</div><b>' + esc(fmtTok(row.credits)) + '</b></summary>' +
-      '<div class="pk-expiry-detail">' + detail + '</div></details>';
+    return '<tr data-uid="' + esc(a.uid) + '"><th class="mx-name"><i style="background:' + esc(color) +
+      '"></i>' + remarkName(a.uid, esc(a.name)) + '</th>' + cells +
+      '<td class="mx-sum"' + (a.total > 0 ? ' style="background:' + esc(heat(SUM_HEAT, a.total, maxRow)) + '"' : '') +
+      '>' + esc(fmtTok(a.total)) + '</td></tr>';
   }).join('');
-  const foot = summary.accountCount + ' 个账号' +
-    (summary.unavailable ? ' · ' + summary.unavailable + ' 个未获取余额' : '');
-  const legend = (list || []).filter(a =>
-    a && !a.error && a.uid && pkAccountSegments(a, now).some(s => s.days != null)
-  ).map(a => '<span><i style="background:' + (colors.get(String(a.uid)) || 'var(--accent)') +
-    '"></i>' + remarkName(String(a.uid), esc(a.nickname || String(a.uid).slice(0, 8))) + '</span>').join('');
-  const hdr = '<div class="pk-expiry-hdr"><span>剩余天数</span><span style="text-align:center">各账号该批剩余</span><b>剩余积分</b></div>';
-  $('pkExpiry').innerHTML = (rows
-    ? hdr + '<div class="pk-expiry-chart">' + rows + '</div>'
-    : '<div class="pk-expiry-empty">暂无可汇总积分</div>') +
-    (legend ? '<div class="pk-expiry-legend">' + legend + '</div>' : '') +
-    '<div class="pk-expiry-foot">' + esc(foot) + '</div>';
+  const foot = '<tr><th class="mx-name">合计</th>' +
+    rows.map(r => r.credits > 0
+      ? '<td style="background:' + esc(heat(SUM_HEAT, r.credits, maxCol)) + ';color:var(--ink)">' +
+        esc(fmtTok(r.credits)) + '</td>'
+      : '<td>' + esc(fmtTok(r.credits)) + '</td>').join('') +
+    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
+  // 累计行：从左到右逐桶累加，最后一列即全部会到期积分之和。
+  let run = 0;
+  const cum = '<tr class="mx-cum"><th class="mx-name">累计</th>' +
+    rows.map(r => {
+      run += r.credits;
+      return '<td>' + esc(fmtTok(run)) + '</td>';
+    }).join('') +
+    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
+  return '<div class="pk-mx-wrap"><table class="pk-mx"><thead>' + head + '</thead><tbody>' + body +
+    '</tbody><tfoot>' + foot + cum + '</tfoot></table></div>';
+}
+
+function pkPillsHtml(data) {
+  const in7 = data.rows.filter(r => r.days <= 7).reduce((a, r) => a + r.credits, 0);
+  const in30 = data.rows.filter(r => r.days <= 30).reduce((a, r) => a + r.credits, 0);
+  const pills = [
+    ['warn', '7 天内到期', in7],
+    ['warn', '30 天内到期', in30],
+    ['', '合计积分', data.total],
+  ].map(([cls, label, val]) =>
+    '<span class="pk-pill' + (cls && val > 0 ? ' ' + cls : '') + '"><span>' + esc(label) +
+    '</span><b>' + esc(fmtTok(val)) + '</b></span>').join('');
+  return '<div class="pk-pills">' + pills + '</div>';
+}
+
+/* 图例同时是筛选器与高亮入口：点一下把该账号从统计里剔除（可再点恢复），
+   悬停只做视觉高亮、不动数字。筛掉的账号仍留在图例里，否则无法恢复。 */
+function pkLegendHtml(allData, colors) {
+  if (!allData.accounts.length) return '';
+  const items = allData.accounts.map(a => {
+    const color = colors.get(a.uid) || '#4f8cff';
+    const off = pkHiddenUids.has(a.uid);
+    return '<button type="button" class="pk-lg' + (off ? ' off' : '') + '" data-lg-uid="' +
+      esc(a.uid) + '" aria-pressed="' + (off ? 'false' : 'true') + '"' +
+      pkTipAttrs(remarkText(a.uid, a.name), fmtTok(a.total) + ' 积分',
+        '点击' + (off ? '恢复' : '筛除'), color) +
+      '><i style="background:' + esc(color) + '"></i><span>' +
+      remarkName(a.uid, esc(a.name)) + '</span></button>';
+  }).join('');
+  const reset = pkHiddenUids.size
+    ? '<button type="button" class="pk-lg-reset" data-lg-reset="1">显示全部（已筛 ' +
+      pkHiddenUids.size + '）</button>'
+    : '';
+  return '<div class="pk-legend">' + items + reset + '</div>';
+}
+
+function pkFootHtml(data) {
+  const parts = ['悬停格子看批次明细', '点击图例筛除账号，悬停图例高亮'];
+  if (data.unavailable > 0) parts.push(data.unavailable + ' 个账号未获取余额（未计入）');
+  return '<div class="pk-foot">' + esc(parts.join(' · ')) + '</div>';
+}
+
+function pkSyncRealm(accounts) {
+  const seg = $('pkExpiryRealm');
+  if (!seg) return;
+  const cur = pkExpiryRealmValue();
+  const counts = { all: 0, cn: 0, global: 0, other: 0 };
+  (accounts || []).forEach(a => {
+    counts.all += 1;
+    const k = realmOf(a);
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  seg.innerHTML = PK_EXPIRY_REALMS.map(([key, label]) =>
+    '<button type="button" data-realm="' + key + '" aria-pressed="' + (key === cur ? 'true' : 'false') +
+    '" title="' + esc(label + '：' + (counts[key] || 0) + ' 个账号') + '">' +
+    esc(label) + (counts[key] ? ' ' + counts[key] : '') + '</button>').join('');
+}
+
+function renderExpiryMatrix(list, now) {
+  const host = $('pkExpiry');
+  if (!host) return;
+  const accounts = list || [];
+  const colors = pkAccountColorMap(accounts);
+  pkSyncRealm(accounts);
+  const realm = pkExpiryRealmValue();
+  const scoped = realm === 'all' ? accounts : accounts.filter(a => realmOf(a) === realm);
+  // 两套数字：allData 供图例（含被筛掉的账号），data 供矩阵与汇总（已剔除）。
+  const allData = pkExpiryBuckets(scoped, now, null);
+  const data = pkHiddenUids.size ? pkExpiryBuckets(scoped, now, pkHiddenUids) : allData;
+  let main;
+  if (!accounts.length) {
+    main = '<div class="pk-expiry-empty">没有账号</div>';
+  } else if (!scoped.length) {
+    main = '<div class="pk-expiry-empty">' + (realm === 'all' ? '没有账号' : '该域没有账号') + '</div>';
+  } else if (!allData.total) {
+    main = '<div class="pk-expiry-empty">暂无可汇总积分</div>';
+  } else if (!data.total) {
+    main = '<div class="pk-expiry-empty">已筛除全部账号，点「显示全部」恢复</div>';
+  } else {
+    main = pkMatrixHtml(data, colors) + pkPillsHtml(data);
+  }
+  const legend = allData.total ? pkLegendHtml(allData, colors) : '';
+  const foot = accounts.length && scoped.length ? pkFootHtml(data) : '';
+  host.innerHTML = main + legend + foot;
+  // 重绘会替换掉指针下的图例按钮，mouseout 等不到：主动收掉高亮与提示。
+  pkHighlight('');
+  pkHideTip();
+}
+
+/* ── 到期分布交互：图例筛选 / 高亮 + 格子悬浮提示 ─────────────────────
+   事件委托挂在 #pkExpiry 上（每次重绘换 innerHTML，挂元素上会随重绘失效），
+   提示层挂在 body 下并复用同一节点。 */
+let pkExpiryBound = false;
+function pkHighlight(uid) {
+  const body = $('pkExpiry');
+  if (!body) return;
+  const on = !!uid;
+  if (body.classList) body.classList.toggle('hl', on);
+  Array.prototype.forEach.call(body.querySelectorAll('[data-uid]'), el => {
+    if (el.classList) el.classList.toggle('on', on && el.getAttribute('data-uid') === uid);
+  });
+}
+function pkTipNode() {
+  let el = $('pkTip');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'pkTip';
+  el.className = 'pk-tip';
+  el.hidden = true;
+  document.body.appendChild(el);
+  return el;
+}
+function pkMoveTip(ev) {
+  const tip = $('pkTip');
+  if (!tip || tip.hidden) return;
+  const pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > window.innerWidth - 8) x = Math.max(8, ev.clientX - w - pad);
+  if (y + h > window.innerHeight - 8) y = Math.max(8, ev.clientY - h - pad);
+  tip.style.left = x + 'px';
+  tip.style.top = y + 'px';
+}
+function pkShowTip(el, ev) {
+  const tip = pkTipNode();
+  const color = el.getAttribute('data-tip-color') || '';
+  const val = el.getAttribute('data-tip-value') || '';
+  const sub = el.getAttribute('data-tip-sub') || '';
+  let listHtml = '';
+  const rawList = el.getAttribute('data-tip-list') || '';
+  if (rawList) {
+    try {
+      const items = JSON.parse(rawList);
+      if (Array.isArray(items) && items.length) {
+        const numW = Math.max(1, ...items.map(it => pkTextWidth(it.amount)));
+        listHtml = '<div class="tip-list" style="--tip-num-w:' + numW + 'ch">' + items.map(it =>
+          '<div class="tip-row"><b>' + esc(it.amount) + '</b><span class="tip-src">' + esc(it.source) +
+          '</span><span class="tip-at">' + esc(it.at) + '</span></div>').join('') + '</div>';
+      }
+    } catch (e) { listHtml = ''; }
+  }
+  tip.innerHTML = '<div class="tip-h">' + (color ? '<i style="background:' + esc(color) + '"></i>' : '') +
+    esc(el.getAttribute('data-tip-title') || '') + '</div>' +
+    (val ? '<div class="tip-v">' + esc(val) + '</div>' : '') +
+    (sub ? '<div class="tip-s">' + esc(sub) + '</div>' : '') + listHtml;
+  tip.hidden = false;
+  pkMoveTip(ev);
+}
+function pkHideTip() {
+  const tip = $('pkTip');
+  if (tip) tip.hidden = true;
+}
+function pkBindExpiry() {
+  const body = $('pkExpiry');
+  if (pkExpiryBound || !body || !body.addEventListener) return;
+  pkExpiryBound = true;
+  body.addEventListener('click', ev => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const rerender = () => renderExpiryMatrix((lastPackages && lastPackages.accounts) || [], Date.now());
+    if (t.closest('[data-lg-reset]')) {
+      pkHiddenUids.clear();
+      rerender();
+      return;
+    }
+    const lg = t.closest('[data-lg-uid]');
+    if (!lg) return;
+    const uid = lg.getAttribute('data-lg-uid');
+    if (pkHiddenUids.has(uid)) pkHiddenUids.delete(uid); else pkHiddenUids.add(uid);
+    rerender();
+  });
+  body.addEventListener('mouseover', ev => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const lg = t.closest('[data-lg-uid]');
+    if (lg) {
+      pkHighlight(lg.getAttribute('data-lg-uid'));
+      pkShowTip(lg, ev);
+      return;
+    }
+    const hit = t.closest('[data-tip-title]');
+    if (hit) pkShowTip(hit, ev);
+  });
+  body.addEventListener('mousemove', ev => {
+    const t = ev.target;
+    if (t && t.closest && t.closest('[data-tip-title]')) pkMoveTip(ev);
+  });
+  body.addEventListener('mouseout', ev => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const lg = t.closest('[data-lg-uid]');
+    if (lg && !lg.contains(ev.relatedTarget)) { pkHighlight(''); pkHideTip(); }
+    const hit = t.closest('[data-tip-title]');
+    if (hit && !hit.contains(ev.relatedTarget)) pkHideTip();
+  });
+}
+function pkBindRealm() {
+  const seg = $('pkExpiryRealm');
+  if (!seg || !seg.addEventListener) return;
+  seg.addEventListener('click', ev => {
+    const b = ev.target.closest ? ev.target.closest('button[data-realm]') : null;
+    if (!b || !seg.contains(b)) return;
+    const v = b.getAttribute('data-realm');
+    if (!PK_EXPIRY_REALMS.some(r => r[0] === v) || v === pkExpiryRealmValue()) return;
+    prefSet('pkExpiryRealm', v === 'all' ? '' : v);
+    pkHiddenUids.clear();
+    renderExpiryMatrix((lastPackages && lastPackages.accounts) || [], Date.now());
+  });
 }
 
 // pkDetailGroups 只服务单账号逐包明细：正余额包先按到期时间挑选默认展示项，
@@ -4991,7 +5316,7 @@ function pkDetailGroups(packs, limit) {
 function renderPackages(d, detailLimit) {
   const list = (d.accounts || []);
   const now = Date.now();
-  renderExpiryDistribution(list, now);
+  renderExpiryMatrix(list, now);
   if (!list.length) {
     $('pkSummary').innerHTML = '<div class="empty">没有账号</div>';
     return;
@@ -7068,8 +7393,7 @@ function renderProxies() {
   const list = proxyData.proxies || [], pages = Math.max(1, Math.ceil(list.length / 25));
   proxyPage = Math.max(1, Math.min(proxyPage, pages));
   const healthy = list.filter(p => p.status === 'healthy').length;
-  const bound = list.reduce((sum, p) => sum + (Number(p.bound_count) || 0), 0);
-  $('proxySummary').textContent = list.length + ' 个代理 · ' + healthy + ' 个可用 · ' + bound + ' 个账号固定绑定';
+  $('proxySummary').textContent = list.length + ' 个代理 · ' + healthy + ' 个可用';
   $('proxyPage').textContent = proxyPage + ' / ' + pages;
   $('proxyPrev').disabled = proxyPage === 1;
   $('proxyNext').disabled = proxyPage === pages;
@@ -7249,6 +7573,22 @@ let mrPick = new Set();  // 编辑弹窗里已勾选的模型 id（带前缀）
 let mrApplyRule = null;   // 「应用」弹窗正在处理的规则
 let mrApplyPick = new Set(); // 应用弹窗里勾选的 uid（勾上 = 要挂这条规则）
 
+/* 规则同步（issue #409）：N 日内有到期积分的号摘掉规则去烧快到期积分，没有到期的号
+   挂满全部规则养着。纯前端用 overview 已有的本地快照（零额外上游请求）；阈值与
+   自动档存本机偏好，按东八区自然日（含今天与第 N 天）。 */
+let mrExpDays = (() => {
+  const raw = prefGet('mrExpDays');
+  return raw === '' ? 7 : mrNormDays(raw);
+})();
+let mrAutoMode = (() => {
+  const v = prefGet('mrAutoMode');
+  return v === 'mount' || v === 'exec' ? v : 'off';
+})();
+let mrSyncBusy = false;
+const mrSyncWaiters = [];
+const mrAutoFailAt = {}; // uid -> 上次失败时刻（自动模式 30s 冷却，防坏号每轮重发）
+const MR_AUTO_COOLDOWN_MS = 30000;
+
 /* 模型目录：一次拿全，**保留 cn:/global: 前缀**——两边的同名模型是两套上游、
    两拨账号，剥掉前缀就分不清「禁的是哪一个」了。失败不抛给调用方：
    规则列表仍可用（只是勾选面板为空），并给一条可见提示。 */
@@ -7326,13 +7666,266 @@ function renderRuleList() {
   }).join('');
 }
 
+// >>> mr-expiry-helpers
+function mrNormDays(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 7;
+  return Math.max(0, Math.min(365, Math.round(v)));
+}
+
+/* 某账号未来 N 个自然日内的到期批次（含今天与第 N 天，第 N+1 天不算）。口径同
+   「积分到期提醒」：东八区自然日 + 后端按日聚合；旧 state 没有 buckets 退回最早一批。 */
+function mrExpiryInfo(s) {
+  const out = { sum: 0, days: [] };
+  for (const b of expBucketList(s || {})) {
+    const d = expDayDiff(b.date);
+    if (d === null || d < 0 || d > mrExpDays) continue;
+    out.days.push({ date: b.date, remain: b.remain, estimated: !!b.estimated });
+    out.sum += b.remain;
+  }
+  out.sum = Math.round(out.sum * 100) / 100;
+  return out;
+}
+
+/* 该号在规则上该做什么：N 日内有到期 → 清空去烧快到期积分；没有 → 挂满全部规则。
+   返回 null = 已是目标状态。mode='mount'（自动仅挂载档）绝不发 ids:[]。 */
+function mrRulePlan(s, mode) {
+  const info = mrExpiryInfo(s);
+  const cur = mrAssign[s.uid] || [];
+  const all = (mrRules || []).map(r => r.id);
+  if (info.sum > 0) {
+    if (mode === 'mount' || !cur.length) return null; // 仅挂载档不摘；没挂过无需清
+    return { ids: [], act: 'clear' };
+  }
+  if (!all.length || all.every(id => cur.includes(id))) return null;
+  return { ids: all.slice(), act: 'mount' };
+}
+
+/* 列头合计：只按当前表格实际渲染出来的账号行算。disabled 号快照冻结（不刷余额），
+   与账号池「积分到期提醒」禁用号单列、不进合计同口径，从合计里剔除（issue #409 回帖）。 */
+function mrExpSummary(list) {
+  const out = { accounts: 0, sum: 0, byDate: {} };
+  for (const s of list || []) {
+    if (s.disabled) continue;
+    const info = mrExpiryInfo(s);
+    if (!(info.sum > 0)) continue;
+    out.accounts++;
+    out.sum = Math.round((out.sum + info.sum) * 100) / 100;
+    for (const b of info.days) {
+      out.byDate[b.date] = Math.round(((out.byDate[b.date] || 0) + b.remain) * 100) / 100;
+    }
+  }
+  return out;
+}
+// <<< mr-expiry-helpers
+
+function renderMrExpHead(list) {
+  const th = $('mrExpHead');
+  if (!th) return;
+  if ($('mrExpLabel')) $('mrExpLabel').textContent = mrExpDays + ' 日到期';
+  if ($('mrExpMinus')) $('mrExpMinus').disabled = mrExpDays <= 0;
+  if ($('mrExpPlus')) $('mrExpPlus').disabled = mrExpDays >= 365;
+  const sum = mrExpSummary(list);
+  const lines = [sum.accounts + ' 个账号 ' + mrExpDays + ' 日内有到期' +
+    (sum.accounts ? ' · 合计 ' + fmtCredit(sum.sum) : '')];
+  Object.keys(sum.byDate).sort().forEach(date => {
+    lines.push(date.slice(5) + ' · ' + fmtCredit(sum.byDate[date]));
+  });
+  th.title = lines.join('\n');
+}
+
+function mrExpCell(s) {
+  const info = mrExpiryInfo(s);
+  if (s.disabled) {
+    // disabled 号快照冻结：数值照显示但灰显，title 注明，避免误读成「还能烧」（issue #409 回帖）。
+    if (!(info.sum > 0)) {
+      return '<td class="num" title="禁用号，快照冻结；未来 ' + mrExpDays + ' 天内无到期积分"><span class="mr-dash">-</span></td>';
+    }
+    const tip = '禁用号，快照冻结\n' + info.days.map(b => b.date.slice(5) + ' · ' + fmtCredit(b.remain) +
+      (b.estimated ? '（推算）' : '')).join('\n');
+    return '<td class="num" style="cursor:help;color:var(--ink-3)" title="' + esc(tip) + '">' + esc(fmtCredit(info.sum)) + '</td>';
+  }
+  if (!(info.sum > 0)) {
+    return '<td class="num" title="未来 ' + mrExpDays + ' 天内无到期积分"><span class="mr-dash">-</span></td>';
+  }
+  const tip = info.days.map(b => b.date.slice(5) + ' · ' + fmtCredit(b.remain) +
+    (b.estimated ? '（推算）' : '')).join('\n');
+  return '<td class="num" style="cursor:help" title="' + esc(tip) + '">' + esc(fmtCredit(info.sum)) + '</td>';
+}
+
+// >>> mr-sync-core
+function mrAcquireSync(wait) {
+  if (!mrSyncBusy) { mrSyncBusy = true; return Promise.resolve(true); }
+  if (!wait) return Promise.resolve(false);
+  return new Promise(res => mrSyncWaiters.push(res));
+}
+
+function mrReleaseSync() {
+  const next = mrSyncWaiters.shift();
+  if (next) next(true); else mrSyncBusy = false;
+}
+
+function mrFailBrief(fails) {
+  if (!fails.length) return '';
+  const shown = fails.slice(0, 3).map(f => String(f.uid).slice(0, 8) + ' ' + f.msg).join('；');
+  return '（失败 ' + fails.length + ' 个：' + shown + (fails.length > 3 ? '…' : '') + '）';
+}
+
+/* 逐个串行同步：单个失败不中断其余号。自动档每发一个前重读当前档——切「关」停发后续、
+   从「执行」切「仅挂载」跳过去勾，已发出的撤不回；失败号 30s 冷却由调用方记在
+   mrAutoFailAt。 */
+async function mrSyncRun(mode, isAuto) {
+  const accounts = ((overviewData && overviewData.accounts) || []).slice();
+  let cleared = 0, mounted = 0;
+  const fails = [];
+  for (const s of accounts) {
+    if (s.disabled) continue; // disabled 号不发写请求（issue #409 回帖口径）；恢复后下一轮快照自然对齐
+    let m = mode;
+    if (isAuto) {
+      if (mrAutoMode === 'off') break;
+      m = mrAutoMode === 'mount' ? 'mount' : 'exec';
+      if (mrAutoFailAt[s.uid] && Date.now() - mrAutoFailAt[s.uid] < MR_AUTO_COOLDOWN_MS) continue;
+    }
+    const plan = mrRulePlan(s, m);
+    if (!plan) continue;
+    try {
+      const d = await api('accounts/' + encodeURIComponent(s.uid) + '/model_rules', {
+        method: 'POST', body: JSON.stringify({ ids: plan.ids }),
+      });
+      mrAssign[s.uid] = Array.isArray(d && d.ids) ? d.ids : plan.ids;
+      if (plan.act === 'clear') cleared++; else mounted++;
+      delete mrAutoFailAt[s.uid];
+    } catch (e) {
+      fails.push({ uid: s.uid, msg: e.message });
+      if (isAuto) mrAutoFailAt[s.uid] = Date.now();
+    }
+  }
+  const changed = cleared + mounted;
+  if (changed > 0) {
+    renderRuleAccounts();
+    loadModelRules();
+  }
+  if (isAuto) {
+    if (changed > 0) {
+      toast('已去勾 ' + cleared + ' 个、打勾 ' + mounted + ' 个' + mrFailBrief(fails), fails.length ? 'err' : 'ok');
+    }
+    return { cleared, mounted, fails };
+  }
+  if (!changed && !fails.length) toast('无需执行', 'ok');
+  else toast('已去勾 ' + cleared + ' 个、打勾 ' + mounted + ' 个' + mrFailBrief(fails), fails.length ? 'err' : 'ok');
+  return { cleared, mounted, fails };
+}
+
+async function mrManualExec() {
+  const btn = $('mrExecBtn');
+  if (btn) btn.disabled = true;
+  try {
+    if (!(await mrAcquireSync(true))) return;
+    try { await mrSyncRun('exec', false); } finally { mrReleaseSync(); }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function mrAutoTick() {
+  if (view !== 'modelrules' || mrAutoMode === 'off') return;
+  if (!(await mrAcquireSync(false))) return; // 手动正在跑 → 本轮跳过
+  try { await mrSyncRun('exec', true); } finally { mrReleaseSync(); }
+}
+// <<< mr-sync-core
+
+function mrSetExpDays(n) {
+  const v = mrNormDays(n);
+  if (v === mrExpDays) return;
+  mrExpDays = v;
+  prefSet('mrExpDays', String(v));
+  if (view === 'modelrules') renderRuleAccounts();
+}
+
+/* 账号状态列（issue #409 回帖）：只读展示，口径照抄账号池页状态格与优先级——
+   disabled > paused > 冷却（cool_kind 定名）> 保留积分 > 疑似登录失效 > 可用；
+   另带今日额度已满 / 不可续期两枚附加标与模型限流小标。单模型限流 ≠ 账号不可用，
+   不参与任何同步判定。 */
+function mrStatusCell(s) {
+  const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
+  const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
+  const cool = Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0);
+  let tag;
+  if (s.disabled) {
+    tag = '<span class="tag bad">' + (ACC_STATES.find(([k]) => k === s.auth_state)?.[1] || '已禁用') + '</span>';
+  } else if (s.paused) {
+    tag = '<span class="tag warn">已暂停选号</span>';
+  } else if (cool > 0) {
+    const kind = s.cool_kind === 'breaker' ? '熔断'
+      : (dg > (s.cool_remaining_sec || 0) ? '连败降权' : (s.cool_kind === 'hard_credit' ? '积分冷却' : '限流冷却'));
+    tag = '<span class="tag warn">' + kind + ' · ' + dur(cool) + '</span>';
+  } else if (s.reserve_blocked) {
+    tag = '<span class="tag warn">保留积分</span>';
+  } else if (s.auth_state === 'session_dead') {
+    tag = '<span class="tag warn">疑似登录失效 · 待重登</span>';
+  } else {
+    tag = '<span class="tag ok">可用</span>';
+  }
+  if (s.daily_credit_capped) {
+    tag += '<span class="tag bad" style="margin-left:6px" title="今日已满额，网关已停止给它派单，次日 0 点（北京时间）恢复">今日额度已满</span>';
+  }
+  // 禁用原因两行：类别+时长（谁来处置、多久了）/ 原始 reason —— 与账号池页同款。
+  const dk = s.disabled ? disabledKind(s.reason) : null;
+  const dAge = s.disabled ? disabledAge(s.disabled_at) : '';
+  const note = s.reason
+    ? '<div class="hint" style="font-size:11px;color:var(--ink-3);margin-top:3px">' +
+      (dk ? '<span class="tag ' + dk.tone + '" style="margin-right:6px">' + esc(dk.label) + '</span>' : '') +
+      (dAge ? '<span style="margin-right:6px">' + esc(dAge) + '</span>' : '') +
+      (dk && dk.action ? '<span>' + esc(dk.action) + '</span>' : '') +
+      '<div style="margin-top:2px;opacity:.85">' + esc(s.reason) + '</div></div>'
+    : '';
+  const renewNote = s.renew_dead
+    ? '<div class="hint" style="font-size:11px;color:var(--ink-3);margin-top:3px">' +
+      '<span class="tag bad" style="margin-right:6px">不可续期' +
+      (s.renew_dead_kind ? ' · ' + esc(s.renew_dead_kind) : '') + '</span>' +
+      (s.access_expires
+        ? esc(pkExpiryText(new Date(s.access_expires).getTime())) + '后断服务，需重新登录'
+        : 'access token 到期即断服务，需重新登录') + '</div>'
+    : '';
+  const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now(), s.realm);
+  return '<td>' + tag + note + renewNote + rateLimits + '</td>';
+}
+
+/* mrStatusPlain 该号状态格是否只剩绿色「可用」且无任何气泡/附加标签（列头 K 计数口径）。 */
+function mrStatusPlain(s) {
+  if (!s || s.disabled || s.paused || s.reserve_blocked || s.renew_dead || s.daily_credit_capped) return false;
+  if (s.auth_state === 'session_dead') return false;
+  const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
+  const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
+  if (Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0) > 0) return false;
+  if ((s.rate_limited_models || []).length) return false;
+  return true;
+}
+
+/* 状态列头：K = 可用且无气泡、且未挂规则的账号数；悬停给出 A/B/K 拆分。 */
+function renderMrStatusHead(list) {
+  const th = $('mrStatusHead');
+  if (!th) return;
+  let a = 0, b = 0;
+  for (const s of list || []) {
+    if (!mrStatusPlain(s)) continue;
+    a++;
+    if ((mrAssign[s.uid] || []).length) b++;
+  }
+  const k = a - b;
+  th.textContent = '账号状态 - ' + k;
+  th.title = '可用且无气泡状态 ' + a + ' 个，其中已挂规则 ' + b + ' 个，可用未挂规则 ' + k + ' 个';
+}
+
 function renderRuleAccounts() {
   const tb = $('mrAccBody');
   const list = ((overviewData && overviewData.accounts) || []).slice().sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
   const byId = new Map(mrRules.map(r => [r.id, r]));
   $('mrAccNote').textContent = list.length ? list.length + ' 个账号' : '';
+  renderMrExpHead(list);
+  renderMrStatusHead(list);
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="4"><div class="empty"><div class="big">账号池是空的</div>先到「账号池」添加账号</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="6"><div class="empty"><div class="big">账号池是空的</div>先到「账号池」添加账号</div></td></tr>';
     return;
   }
   tb.innerHTML = list.map(s => {
@@ -7354,6 +7947,8 @@ function renderRuleAccounts() {
     return '<tr>' +
       '<td class="who"><div class="nm">' + nm + (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') + '</div>' +
         '<div class="id">' + esc(short) + '</div></td>' +
+      mrStatusCell(s) +
+      mrExpCell(s) +
       '<td class="num" style="cursor:help" title="' + esc(credTip) + '">' + esc(cred) + '</td>' +
       '<td>' + (chips || '<span class="mr-dash">-</span>') + '</td>' +
       '<td class="num"><button class="xs" data-uid="' + esc(s.uid) + '">配置</button></td>' +
@@ -7645,6 +8240,23 @@ $('mrAccBody').addEventListener('click', e => {
   const btn = e.target.closest('button[data-uid]');
   if (btn) openAccRuleDlg(btn.dataset.uid);
 });
+
+/* 到期列天数「−/+」与一键执行/自动档（issue #409）。切换自动档只存偏好、不立即执行，
+   等下一轮 overview 刷新渲染完成后由 mrAutoTick 触发。 */
+if ($('mrExpMinus')) $('mrExpMinus').onclick = () => mrSetExpDays(mrExpDays - 1);
+if ($('mrExpPlus')) $('mrExpPlus').onclick = () => mrSetExpDays(mrExpDays + 1);
+if ($('mrExecBtn')) $('mrExecBtn').onclick = () => { mrManualExec(); };
+if ($('mrAutoMode')) {
+  const sel = $('mrAutoMode');
+  sel.value = mrAutoMode;
+  sel.onchange = () => {
+    const v = sel.value;
+    mrAutoMode = (v === 'mount' || v === 'exec') ? v : 'off';
+    prefSet('mrAutoMode', mrAutoMode === 'off' ? '' : mrAutoMode);
+  };
+}
+if ($('mrExpLabel')) $('mrExpLabel').textContent = mrExpDays + ' 日到期';
+if ($('mrExpHead')) renderMrExpHead([]);
 // <<< modelrules-app
 
 // >>> modellimits-app
@@ -7818,7 +8430,7 @@ function limitRowHtml(row) {
     : (r.has_rate && r.rate !== '' && r.rate != null ? '×' + esc(String(r.rate)) : '<span class="ml-dim">未知</span>');
   const srcCell = (r.source === 'manual'
     ? '<span class="tag warn">手动</span>'
-    : '<span class="tag mute">跟随上游</span>') +
+    : '<span class="tag mute" title="跟随上游只观测：额度到线也不拦截、不改道；只有上游 6004 且配了备用模型才会降级">跟随上游·不拦截</span>') +
     (observe ? ' <span class="tag mute">仅观察</span>' : '');
   const q = r.quota || {};
   const pool = r.pool || {};
@@ -8942,7 +9554,6 @@ async function releaseRestriction() {
     if (note) note.textContent = realms.length
       ? '已解除：' + realms.map(k => (names[k] || k) + '（原剩余 ' + rel[k] + '）').join('、')
       : '当前没有域处于暂停';
-    if (typeof loadRestriction === 'function' && view === 'restriction') await loadRestriction(true);
   } catch (e) {
     if (note) note.textContent = '解除失败：' + (e.message || e);
   } finally {
@@ -8990,6 +9601,11 @@ async function genAgentConfig() {
   const model = $('acModel') ? $('acModel').value.trim() : '';
   if (base) q += '&base_url=' + encodeURIComponent(base);
   if (model) q += '&model=' + encodeURIComponent(model);
+  // OpenCode 2.x 的自定义 provider 只能在 models 段列模型，不给就是空 provider（issue #417）。
+  if (client === 'opencode') {
+    if (!mdAll.length) { try { const md = await api('models'); mdAll = md.models || []; } catch (e) { /* 拿不到就只列默认模型 */ } }
+    if (mdAll.length) q += '&models=' + encodeURIComponent(mdAll.map(m => m.id).filter(Boolean).join(','));
+  }
   if (note) note.textContent = '生成中…';
   try {
     const d = await api('agent_config?' + q);
@@ -9043,512 +9659,5 @@ async function copyAgentFile(i) {
 
 if ($('btnAcGen')) $('btnAcGen').onclick = () => genAgentConfig();
 if ($('acClient')) $('acClient').onchange = () => genAgentConfig();
-
-function fmtDetailTime(iso) {
-  const ms = parseAPITime(iso);
-  if (!ms) return '—';
-  return fmtLocalDateTime(ms) + '（' + ago(iso) + '）';
-}
-
-function credKindLabel(kind) {
-  const map = {
-    oauth_jwt: 'OAuth 登录（JWT）',
-    desktop_encrypted: '桌面端加密凭证',
-    api_key: '静态 API Key',
-    token: '访问令牌',
-  };
-  return map[kind] || kind || '未知';
-}
-
-function proxyDetailLabel(d) {
-  if (!d.proxy_mode || d.proxy_mode === 'default' || d.proxy_mode === 'random') {
-    return '跟随分区默认出口';
-  }
-  if (d.proxy_mode === 'direct') return '直连（不使用代理）';
-  if (d.proxy_mode === 'fixed') {
-    return '固定代理：' + (d.proxy_name || d.proxy_id || '未知节点');
-  }
-  return d.proxy_mode + (d.proxy_name ? '：' + d.proxy_name : '');
-}
-
-function renderAccountDetail(d) {
-  const title = d.remark ? (d.remark + '（' + (d.nickname || d.uid) + '）') : (d.nickname || d.uid || '账号详情');
-  if ($('accDetailTitle')) $('accDetailTitle').textContent = title;
-  if ($('accDetailSub')) {
-    const bits = [
-      d.realm === 'global' ? '国际版 Global' : '国内版 CN',
-      d.domain || '',
-      d.group ? ('分组：' + d.group) : '',
-    ].filter(Boolean);
-    $('accDetailSub').textContent = bits.join(' · ');
-  }
-  const emailVal = d.email
-    ? esc(d.email) + (d.email_verified === true
-      ? '<span class="acc-detail-badge ok">已验证</span>'
-      : (d.email_verified === false ? '<span class="acc-detail-badge warn">未验证</span>' : ''))
-    : '<span style="color:var(--ink-3)">未记录</span>';
-  const providerVal = d.auth_provider
-    ? '<span class="tag ok">' + esc(d.auth_provider) + '</span>'
-    : '<span style="color:var(--ink-3)">未返回</span>';
-  const providerSub = d.auth_provider_note
-    ? '<div class="acc-detail-sub">' + esc(d.auth_provider_note) + '</div>'
-    : '';
-  const loginName = [d.preferred_username, d.name && d.name !== d.preferred_username ? d.name : ''].filter(Boolean).join(' / ');
-  const credExtra = [
-    d.has_refresh ? '含 Refresh Token（可续期）' : '无 Refresh Token',
-    d.encrypted_file ? '桌面端信封加密' : '',
-    d.enterprise ? ('企业版' + (d.enterprise_id ? ' #' + d.enterprise_id : '')) : '',
-  ].filter(Boolean).join(' · ');
-  const creditsText = (d.credits == null ? '—' : Number(d.credits).toLocaleString('zh-CN')) +
-    (d.credits_total > 0 ? ' / ' + Number(d.credits_total).toLocaleString('zh-CN') : '') +
-    (d.disabled && d.credits_raw > 0 ? '（禁用前快照 ' + Number(d.credits_raw).toLocaleString('zh-CN') + '）' : '');
-  const stateMap = {
-    ok: '正常',
-    renew_dead: 'RT 失效（待重登）',
-    session_dead: '登录态异常（待重登）',
-    reauth: '已禁用（需重登）',
-    restricted: '上游封禁 / 风控',
-    disabled: '已禁用',
-  };
-  const stateText = (d.paused ? '已暂停选号 · ' : '') + (stateMap[d.auth_state] || d.auth_state || '—');
-
-  const items = [
-    { k: '注册邮箱', v: emailVal, raw: true },
-    { k: '第三方授权来源（GitHub / X 等）', v: providerVal + providerSub, raw: true },
-    { k: '登录用户名 / 姓名', v: loginName || '—', mono: Boolean(loginName) },
-    { k: '导入时间', v: fmtDetailTime(d.imported_at), mono: true },
-    { k: '凭证类型', v: credKindLabel(d.credential_kind), sub: credExtra },
-    { k: '出口代理', v: proxyDetailLabel(d) },
-    { k: '最近授权时间（auth_time）', v: fmtDetailTime(d.auth_time), mono: true },
-    { k: 'Token 到期时间', v: fmtDetailTime(d.access_expires), mono: true },
-    { k: '账号状态 / 积分', v: stateText + ' · ' + creditsText, sub: d.reason ? ('原因：' + d.reason) : '' },
-    { k: '调用统计 / 最近成功', v: (d.success_count || 0) + ' 成功 / ' + (d.err_total || 0) + ' 失败', sub: '最近成功：' + fmtDetailTime(d.last_success) },
-    { k: 'UID', v: d.uid || '—', mono: true },
-    { k: '凭证文件', v: d.file_name || '—', mono: true },
-    { k: '签发方（Issuer）', v: d.issuer || '—', mono: true, wide: true, sub: [d.client_id ? 'client_id: ' + d.client_id : '', d.scope ? 'scope: ' + d.scope : ''].filter(Boolean).join(' · ') },
-  ];
-
-  const html = '<div class="acc-detail-grid">' + items.map(item =>
-    '<div class="acc-detail-item' + (item.wide ? ' wide' : '') + '">' +
-      '<div class="acc-detail-k">' + esc(item.k) + '</div>' +
-      '<div class="acc-detail-v' + (item.mono ? ' mono' : '') + '">' + (item.raw ? item.v : esc(item.v)) + '</div>' +
-      (item.sub ? '<div class="acc-detail-sub">' + esc(item.sub) + '</div>' : '') +
-    '</div>'
-  ).join('') + '</div>';
-  setHTML($('accDetailBody'), html);
-}
-
-async function openAccountDetail(uid) {
-  const veil = $('accDetailVeil');
-  if (!veil) return;
-  if ($('accDetailTitle')) $('accDetailTitle').textContent = '账号详情';
-  if ($('accDetailSub')) $('accDetailSub').textContent = 'uid: ' + uid;
-  setHTML($('accDetailBody'), '<div class="empty">读取中…</div>');
-  veil.classList.add('on');
-  try {
-    const data = await api('accounts/' + encodeURIComponent(uid) + '/detail');
-    renderAccountDetail(data);
-  } catch (e) {
-    setHTML($('accDetailBody'), '<div class="empty">读取失败：' + esc(e.message || e) + '</div>');
-  }
-}
-
-function closeAccountDetail() {
-  if ($('accDetailVeil')) $('accDetailVeil').classList.remove('on');
-}
-
-if ($('btnAccDetailClose')) $('btnAccDetailClose').onclick = closeAccountDetail;
-if ($('accDetailVeil')) {
-  $('accDetailVeil').addEventListener('click', ev => {
-    if (ev.target === $('accDetailVeil')) closeAccountDetail();
-  });
-}
-
-/* ── Fork 扩展区（代理均衡 / 11140 熔断设置 / 导入时间排序） ────────────── */
-let accImportSort = 'desc';
-if ($('thAccImported')) {
-  $('thAccImported').onclick = () => {
-    accImportSort = accImportSort === 'desc' ? 'asc' : 'desc';
-    if ($('accImportSortMark')) $('accImportSortMark').textContent = accImportSort === 'desc' ? '↓' : '↑';
-    renderAccounts(lastAccountsList);
-  };
-}
-
-async function runProxyBalance(dryRun) {
-  const preview = $('proxyBalancePreview'), apply = $('proxyBalanceApply'), out = $('proxyBalanceResult');
-  const body = { scope: $('proxyBalanceScope').value, strategy: $('proxyBalanceStrategy').value, dry_run: dryRun };
-  if (!dryRun && body.strategy === 'rebalance' && !confirm('全量均衡可能更换部分账号的固定出口。确定继续？')) return;
-  preview.disabled = apply.disabled = true;
-  try {
-    const r = await api('proxies/balance', { method: 'POST', body: JSON.stringify(body) });
-    const x = r.result || {};
-    const realms = Object.entries(x.realms || {}).map(([k, v]) => ({ cn: '国内版', global: '国际版', unknown: '未知域' }[k] || k) + ' ' + v).join('，') || '无';
-    out.textContent = (dryRun ? '预览' : '已应用') + '：' + x.accounts + ' 个账号 → ' + x.proxies + ' 个健康代理；变更 ' + x.changed + '，保留 ' + x.kept +
-      '；每个代理 ' + x.min_per_proxy + '–' + x.max_per_proxy + ' 个账号；' + realms +
-      (x.skipped_direct ? '；跳过直连 ' + x.skipped_direct : '') + (r.excluded ? '；排除禁用 ' + r.excluded : '') + '。';
-    if (!dryRun) {
-      toast('代理均衡分配已保存', 'ok');
-      await loadProxies(true);
-      if (typeof loadOverview === 'function') loadOverview(true);
-    }
-  } catch (e) {
-    out.textContent = (dryRun ? '预览' : '分配') + '失败：' + e.message;
-    toast(e.message, 'err');
-  } finally { preview.disabled = apply.disabled = false; }
-}
-$('proxyBalancePreview').onclick = () => runProxyBalance(true);
-$('proxyBalanceApply').onclick = () => runProxyBalance(false);
-
-const RESTRICT_FIELDS = {
-  restrictHold: ['restriction_hold_seconds', true],
-  restrictWindow: ['restriction_wave_window_seconds', true],
-  restrictWaveMin: ['restriction_wave_min', false],
-  restrictWaveDiv: ['restriction_wave_div', false],
-  restrictHoldBase: ['restriction_hold_base_seconds', true],
-  restrictHoldMax: ['restriction_hold_max_seconds', true],
-  restrictCalm: ['restriction_calm_reset_seconds', true],
-};
-let restrictLoading = false, restrictDirty = false;
-
-function restrictMinutes(seconds) {
-  const n = Number(seconds) || 0;
-  return Number.isInteger(n / 60) ? String(n / 60) : String(Math.round(n / 6) / 10);
-}
-function restrictDuration(seconds) {
-  const n = Math.max(0, Number(seconds) || 0);
-  if (n >= 3600 && n % 3600 === 0) return n / 3600 + ' 小时';
-  if (n >= 60) return restrictMinutes(n) + ' 分钟';
-  return n + ' 秒';
-}
-function restrictCollect() {
-  const upstream = {};
-  for (const [id, [key, minutes]] of Object.entries(RESTRICT_FIELDS)) {
-    const raw = $(id).value.trim();
-    const value = Number(raw);
-    if (!raw || !Number.isFinite(value)) throw new Error('请填写完整的熔断参数');
-    upstream[key] = minutes ? Math.round(value * 60) : Math.trunc(value);
-  }
-  if (upstream.restriction_wave_window_seconds < 1 || upstream.restriction_hold_base_seconds < 1 || upstream.restriction_hold_max_seconds < 1) throw new Error('统计窗口和暂停时长至少 1 秒');
-  if (upstream.restriction_wave_min < 1) throw new Error('触发账号数至少为 1');
-  if (upstream.restriction_wave_div < 0 || upstream.restriction_hold_seconds < 0 || upstream.restriction_calm_reset_seconds < 0) throw new Error('参数不能为负数');
-  if (upstream.restriction_hold_max_seconds < upstream.restriction_hold_base_seconds) throw new Error('退避上限不能小于首次暂停');
-  return upstream;
-}
-function renderRestrictPreview() {
-  const box = $('restrictPreview');
-  if (!box) return;
-  try {
-    const u = restrictCollect();
-    if (!u.restriction_hold_seconds) { box.textContent = '当前预览：域级暂停已关闭；命中 11140 的请求仍会立即停止换号。'; return; }
-    const cap = Math.min(u.restriction_hold_max_seconds, u.restriction_hold_seconds), seq = [];
-    let pause = Math.min(u.restriction_hold_base_seconds, cap);
-    for (let i = 0; i < 6; i++) {
-      if (!seq.includes(pause)) seq.push(pause);
-      if (pause >= cap) break;
-      pause = Math.min(pause * 2, cap);
-    }
-    const threshold = u.restriction_wave_div ? 'max(' + u.restriction_wave_min + '，可用号数 ÷ ' + u.restriction_wave_div + ')' : u.restriction_wave_min;
-    box.textContent = '当前预览：' + restrictDuration(u.restriction_wave_window_seconds) + '内同一域有 ' + threshold + ' 个不同账号受限即熔断；暂停 ' + seq.map(restrictDuration).join(' → ') + '。';
-  } catch (e) { box.textContent = e.message; }
-}
-function renderRestrictionStatus(st) {
-  const names = { cn: '国内版', global: '国际版' };
-  setHTML($('restrictStatus'), ['cn', 'global'].map(realm => {
-    const x = (st.realms || {})[realm] || {};
-    const value = x.paused ? '暂停 ' + restrictDuration(x.remaining_seconds) : '正常';
-    const meta = '窗口内 ' + (x.hits || 0) + '/' + (x.threshold || st.wave_min || 0) + ' · 可用 ' + (x.healthy || 0) + ' · 连续 ' + (x.streak || 0);
-    return '<div class="st"><span class="k">' + names[realm] + '</span><span class="v ' + (x.paused ? 'bad' : 'ok') + '">' + esc(value) + '</span><span class="k">' + esc(meta) + '</span></div>';
-  }).join(''));
-}
-async function loadRestriction(quiet = false) {
-  if (restrictLoading) return;
-  restrictLoading = true;
-  try {
-    const [cfgResp, status] = await Promise.all([api('config'), api('restriction')]);
-    const upstream = cfgResp.config?.upstream || {}, managed = new Set(cfgResp.environment_managed_fields || []);
-    if (!restrictDirty) {
-      for (const [id, [key, minutes]] of Object.entries(RESTRICT_FIELDS)) {
-        $(id).value = minutes ? restrictMinutes(upstream[key]) : String(upstream[key] ?? '');
-        $(id).disabled = managed.has('upstream.' + key);
-        $(id).title = $(id).disabled ? '由环境变量托管，面板保存不会覆盖运行值' : '';
-      }
-    }
-    renderRestrictionStatus(status);
-    renderRestrictPreview();
-    $('restrictNote').textContent = '运行中策略已加载';
-  } catch (e) {
-    $('restrictNote').textContent = '读取失败：' + e.message;
-    if (!quiet) toast(e.message, 'err');
-  } finally { restrictLoading = false; }
-}
-async function saveRestriction(ev) {
-  ev.preventDefault();
-  const btn = $('restrictSave');
-  btn.disabled = true;
-  try {
-    const upstream = restrictCollect();
-    const r = await api('config', { method: 'POST', body: JSON.stringify({ upstream }) });
-    if ((r.restart_required || []).some(f => f.startsWith('upstream.restriction_'))) throw new Error('服务端仍要求重启，请检查运行版本');
-    restrictDirty = false;
-    toast('风控熔断参数已保存并立即生效', 'ok');
-    await loadRestriction(true);
-  } catch (e) { toast('保存失败：' + e.message, 'err'); }
-  finally { btn.disabled = false; }
-}
-if ($('restrictForm')) {
-  $('restrictForm').onsubmit = saveRestriction;
-  $('restrictForm').oninput = () => { restrictDirty = true; renderRestrictPreview(); };
-}
-if ($('restrictRecommended')) $('restrictRecommended').onclick = () => {
-  const values = { restrictHold: 30, restrictWindow: 15, restrictWaveMin: 3, restrictWaveDiv: 0, restrictHoldBase: 5, restrictHoldMax: 30, restrictCalm: 30 };
-  for (const [id, value] of Object.entries(values)) if (!$(id).disabled) $(id).value = value;
-  restrictDirty = true;
-  renderRestrictPreview();
-};
-
-if ($('restrictDefault')) $('restrictDefault').onclick = () => {
-  const values = { restrictHold: 30, restrictWindow: 15, restrictWaveMin: 2, restrictWaveDiv: 10, restrictHoldBase: 0.5, restrictHoldMax: 10, restrictCalm: 30 };
-  for (const [fieldId, fieldVal] of Object.entries(values)) if (!$(fieldId).disabled) $(fieldId).value = fieldVal;
-  restrictDirty = true;
-  renderRestrictPreview();
-};
-
-const BALANCE_PRESETS = {
-  recommended: {
-    selection_strategy: 'least_loaded',
-    session_assign_strategy: 'least_loaded',
-    ttl: '10m',
-    session_active_window: '5m',
-    session_soft_cap_ratio: '1.8',
-  },
-  default: {
-    selection_strategy: 'weighted',
-    session_assign_strategy: 'hash',
-    ttl: '30m',
-    session_active_window: '5m',
-    session_soft_cap_ratio: '0',
-  },
-};
-
-const BALANCE_FIELD_NAMES = [
-  'selection_strategy',
-  'session_assign_strategy',
-  'ttl',
-  'session_active_window',
-  'session_soft_cap_ratio',
-];
-
-function matchBalancePreset(vals, preset) {
-  const ratioCur = Number(vals.session_soft_cap_ratio || 0);
-  const ratioWant = Number(preset.session_soft_cap_ratio || 0);
-  return vals.selection_strategy === preset.selection_strategy &&
-    vals.session_assign_strategy === preset.session_assign_strategy &&
-    vals.ttl === preset.ttl &&
-    vals.session_active_window === preset.session_active_window &&
-    Number.isFinite(ratioCur) && Math.abs(ratioCur - ratioWant) < 1e-9;
-}
-
-function renderBalanceHint(pendingNotice) {
-  const hint = $('cfgBalanceHint');
-  const form = $('cfgForm');
-  if (!hint || !form || !form.elements) return;
-  const vals = {};
-  const locked = [];
-  for (const fieldName of BALANCE_FIELD_NAMES) {
-    const elem = form.elements[fieldName];
-    if (!elem) continue;
-    vals[fieldName] = String(elem.value ?? '').trim();
-    if (elem.disabled) locked.push(fieldName);
-  }
-  let modeLabel = '自定义策略';
-  if (matchBalancePreset(vals, BALANCE_PRESETS.recommended)) modeLabel = '推荐均衡 + 护缓存';
-  else if (matchBalancePreset(vals, BALANCE_PRESETS.default)) modeLabel = '原版默认';
-  const ratioText = Number(vals.session_soft_cap_ratio) > 0 ? '软水位 ' + vals.session_soft_cap_ratio + '×' : '软水位关闭';
-  const summary = '当前模式：' + modeLabel + '（选号 ' + (vals.selection_strategy || 'weighted') +
-    ' · 新会话 ' + (vals.session_assign_strategy || 'hash') +
-    ' · TTL ' + (vals.ttl || '30m') +
-    ' · 热窗口 ' + (vals.session_active_window || '5m') +
-    ' · ' + ratioText + '）';
-  const extra = [];
-  if (pendingNotice) extra.push(pendingNotice);
-  if (locked.length) extra.push('环境变量托管中：' + locked.join('、'));
-  hint.textContent = extra.length ? summary + ' — ' + extra.join('；') : summary;
-}
-
-function applyBalancePreset(kind) {
-  const preset = BALANCE_PRESETS[kind];
-  const form = $('cfgForm');
-  if (!preset || !form || !form.elements) return;
-  let skipped = 0;
-  for (const [fieldName, fieldVal] of Object.entries(preset)) {
-    const elem = form.elements[fieldName];
-    if (!elem) continue;
-    if (elem.disabled) { skipped++; continue; }
-    elem.value = fieldVal;
-  }
-  markDurationFields();
-  const label = kind === 'recommended' ? '已填入推荐值' : '已填入原版默认值';
-  const note = label + (skipped ? '（已跳过 ' + skipped + ' 项环境变量托管字段）' : '') + '，请点击「保存此项」立即生效';
-  renderBalanceHint(note);
-}
-
-async function saveBalanceConfig() {
-  const form = $('cfgForm');
-  const btn = $('btnBalanceSave');
-  if (!form || !form.elements) return;
-  markDurationFields();
-  for (const durName of ['ttl', 'session_active_window']) {
-    if (durationBad(durName)) {
-      const badEl = form.elements[durName];
-      if (badEl) badEl.focus();
-      toast('时长格式无效：' + DURATION_TIP, 'err');
-      return;
-    }
-  }
-  const poolPatch = {};
-  const stickyPatch = {};
-  const selEl = form.elements['selection_strategy'];
-  if (selEl && !selEl.disabled && selEl.value.trim()) poolPatch.selection_strategy = selEl.value.trim();
-  const ttlEl = form.elements['ttl'];
-  if (ttlEl && !ttlEl.disabled && ttlEl.value.trim()) stickyPatch.ttl = ttlEl.value.trim();
-  const assignEl = form.elements['session_assign_strategy'];
-  if (assignEl && !assignEl.disabled && assignEl.value.trim()) stickyPatch.assign_strategy = assignEl.value.trim();
-  const winEl = form.elements['session_active_window'];
-  if (winEl && !winEl.disabled && winEl.value.trim()) stickyPatch.active_window = winEl.value.trim();
-  const ratioEl = form.elements['session_soft_cap_ratio'];
-  if (ratioEl && !ratioEl.disabled && ratioEl.value.trim() !== '') {
-    const ratioNum = Number(ratioEl.value.trim());
-    if (!Number.isFinite(ratioNum) || ratioNum < 0 || (ratioNum > 0 && ratioNum < 1)) {
-      ratioEl.focus();
-      toast('过载软水位倍率须为 0（关闭）或 ≥ 1.0', 'err');
-      return;
-    }
-    stickyPatch.soft_cap_ratio = ratioNum;
-  }
-  const payload = {};
-  if (Object.keys(poolPatch).length) payload.pool = poolPatch;
-  if (Object.keys(stickyPatch).length) payload.session_sticky = stickyPatch;
-  if (!Object.keys(payload).length) {
-    toast('当前负载均衡字段均由环境变量托管，无需保存', 'warn');
-    return;
-  }
-  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
-  try {
-    const resp = await api('config', { method: 'POST', body: JSON.stringify(payload) });
-    const pending = (resp.restart_required || []).filter(item =>
-      item === 'pool.selection_strategy' || item.startsWith('session_sticky.'));
-    if (pending.length) toast('已保存，但有项仍需重启：' + pending.join('、'), 'warn');
-    else toast('负载均衡与缓存策略已保存并立即生效', 'ok');
-    await loadConfig();
-  } catch (err) {
-    toast('保存失败：' + (err.message || err), 'err');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '保存此项'; }
-  }
-}
-
-const origLoadConfig = loadConfig;
-loadConfig = async function () {
-  const result = await origLoadConfig();
-  renderBalanceHint();
-  return result;
-};
-if ($('btnCfgReload')) $('btnCfgReload').onclick = () => loadConfig();
-if ($('btnBalanceRecommended')) $('btnBalanceRecommended').onclick = () => applyBalancePreset('recommended');
-if ($('btnBalanceDefault')) $('btnBalanceDefault').onclick = () => applyBalancePreset('default');
-if ($('btnBalanceSave')) $('btnBalanceSave').onclick = () => saveBalanceConfig();
-if ($('cfgBalanceBox')) {
-  $('cfgBalanceBox').addEventListener('input', () => renderBalanceHint());
-  $('cfgBalanceBox').addEventListener('change', () => renderBalanceHint());
-}
-
-/* ── Fork 扩展区：托管工具探测保护（hosted_probe，热生效） ─────────────── */
-const HOSTED_PROBE_PRESETS = {
-  recommended: { timeout_seconds: 20, effort: 'low', early_stop: true },
-  default: { timeout_seconds: 0, effort: '', early_stop: false },
-};
-let hostedProbeDirty = false;
-
-function hostedProbeSame(left, right) {
-  return left.timeout_seconds === right.timeout_seconds &&
-    left.effort === right.effort && left.early_stop === right.early_stop;
-}
-function readHostedProbe() {
-  const timeoutRaw = String($('hostedProbeTimeout').value ?? '').trim();
-  return {
-    timeout_seconds: timeoutRaw === '' ? NaN : Number(timeoutRaw),
-    effort: String($('hostedProbeEffort').value || ''),
-    early_stop: $('hostedProbeEarlyStop').value !== 'false',
-  };
-}
-function fillHostedProbe(values) {
-  $('hostedProbeTimeout').value = String(values.timeout_seconds ?? 0);
-  $('hostedProbeEffort').value = values.effort || '';
-  $('hostedProbeEarlyStop').value = values.early_stop ? 'true' : 'false';
-}
-function renderHostedProbeHint(pendingNotice) {
-  const hint = $('hostedProbeHint');
-  if (!hint) return;
-  const values = readHostedProbe();
-  let modeLabel = '自定义';
-  if (hostedProbeSame(values, HOSTED_PROBE_PRESETS.recommended)) modeLabel = '推荐保护';
-  else if (hostedProbeSame(values, HOSTED_PROBE_PRESETS.default)) modeLabel = '原版默认（无保护）';
-  const summary = '当前：' + modeLabel + '（探测超时 ' + (values.timeout_seconds > 0 ? values.timeout_seconds + ' 秒' : '不限') +
-    ' · 档位 ' + (values.effort || '沿用请求') + ' · 提前结束' + (values.early_stop ? '开启' : '关闭') + '）';
-  hint.textContent = pendingNotice ? summary + ' — ' + pendingNotice : summary;
-}
-async function loadHostedProbe() {
-  if (!$('hostedProbeBox') || hostedProbeDirty) return;
-  try {
-    const resp = await api('config');
-    if (hostedProbeDirty) return;
-    fillHostedProbe(resp.config?.hosted_probe || HOSTED_PROBE_PRESETS.recommended);
-    renderHostedProbeHint();
-  } catch (err) {
-    if ($('hostedProbeHint')) $('hostedProbeHint').textContent = '读取失败：' + (err.message || err);
-  }
-}
-function applyHostedProbePreset(kind) {
-  const preset = HOSTED_PROBE_PRESETS[kind];
-  if (!preset) return;
-  fillHostedProbe(preset);
-  hostedProbeDirty = true;
-  renderHostedProbeHint((kind === 'recommended' ? '已填入推荐值' : '已填入原版默认值') + '，请点击「保存并立即生效」');
-}
-async function saveHostedProbe() {
-  const btn = $('btnHostedProbeSave');
-  const values = readHostedProbe();
-  if (!Number.isInteger(values.timeout_seconds) || values.timeout_seconds < 0 || values.timeout_seconds > 600) {
-    $('hostedProbeTimeout').focus();
-    toast('探测超时须为 0–600 的整数秒（0 = 不限）', 'err');
-    return;
-  }
-  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
-  try {
-    const resp = await api('config', { method: 'POST', body: JSON.stringify({ hosted_probe: values }) });
-    const pending = (resp.restart_required || []).filter(item => String(item).startsWith('hosted_probe.'));
-    if (pending.length) toast('已保存，但有项仍需重启：' + pending.join('、'), 'warn');
-    else toast('托管工具探测保护已保存并立即生效', 'ok');
-    hostedProbeDirty = false;
-    await loadHostedProbe();
-  } catch (err) {
-    toast('保存失败：' + (err.message || err), 'err');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '保存并立即生效'; }
-  }
-}
-
-const loadConfigBeforeHostedProbe = loadConfig;
-loadConfig = async function () {
-  const result = await loadConfigBeforeHostedProbe();
-  loadHostedProbe();
-  return result;
-};
-if ($('btnCfgReload')) $('btnCfgReload').onclick = () => { hostedProbeDirty = false; return loadConfig(); };
-if ($('btnHostedProbeRecommended')) $('btnHostedProbeRecommended').onclick = () => applyHostedProbePreset('recommended');
-if ($('btnHostedProbeDefault')) $('btnHostedProbeDefault').onclick = () => applyHostedProbePreset('default');
-if ($('btnHostedProbeSave')) $('btnHostedProbeSave').onclick = () => saveHostedProbe();
-if ($('hostedProbeBox')) {
-  $('hostedProbeBox').addEventListener('input', () => { hostedProbeDirty = true; renderHostedProbeHint(); });
-  $('hostedProbeBox').addEventListener('change', () => { hostedProbeDirty = true; renderHostedProbeHint(); });
-}
+pkBindRealm();
+pkBindExpiry();

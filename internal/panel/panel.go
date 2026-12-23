@@ -16,6 +16,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -358,11 +359,9 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.accountDisable)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/pause", p.accountPause)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/resume", p.accountResume)
-	p.mux.HandleFunc("GET /panel/api/restriction", p.restrictionStatus)
 	p.mux.HandleFunc("POST /panel/api/restriction/release", p.restrictionRelease)
 	// 账号分组标签（issue #159）：纯管理维度，落 state.json，供面板按组筛选与组内批量。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/group", p.accountGroup)
-	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/detail", p.accountDetail)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remark", p.accountRemark)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.accountCheckin)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.accountBalance)
@@ -411,6 +410,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/update/install", p.installUpdate)
 	// 更新通道探测（issue #198）：分别探版本元数据与资产下载两条路。
 	p.mux.HandleFunc("POST /panel/api/update/probe", p.probeUpdate)
+	p.registerForkRoutes()
 }
 
 // publicPanelPaths 免鉴权的精确路径：静态页面与脚本本身不含秘密，其余一律要密钥。
@@ -427,12 +427,47 @@ var publicPanelPaths = map[string]struct{}{
 // 就是静默公开；这里的失效方向是「忘了登记白名单 → 401」，看得见。
 func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
+	// 跨站写闸：浏览器对任何跨站 POST 必带 Origin（fetch/XHR/表单 text/plain 一样）
+	// 或 Sec-Fetch-Site: cross-site；拦掉即可挡住「空 api_key 部署」下的 CSRF——
+	// 恶意网页用 no-cors POST 也带不上 Authorization，带 key 的部署本就过不了鉴权。
+	// 脚本/curl 不带这些头，照常工作。
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && crossSiteRequest(r) {
+		writeErr(w, http.StatusForbidden, "cross_site_request_blocked")
+		return
+	}
 	if _, ok := publicPanelPaths[r.URL.Path]; !ok && !httpauth.VerifyBearer(r, p.apiKey()) {
 		// 密钥经 livecfg 快照读取：面板里改了 api_key，下一个请求即用新值。
 		writeErr(w, http.StatusUnauthorized, "invalid_api_key")
 		return
 	}
 	p.mux.ServeHTTP(w, r)
+}
+
+// crossSiteRequest 判定是否浏览器跨站写请求：只认浏览器必带的跨站证据
+// （Sec-Fetch-Site / Origin / Referer 与 Host 不符），证据缺失不拦。
+//
+// Sec-Fetch-Site 存在时以它为准、不再比对 Origin 与 r.Host：浏览器对同源请求必带
+// same-origin，而反代改写 Host（nginx 默认 $proxy_host）时 Origin 与 r.Host 天然不等，
+// 再比会把正常的同源保存全部 403。
+func crossSiteRequest(r *http.Request) bool {
+	if fs := r.Header.Get("Sec-Fetch-Site"); fs != "" {
+		return fs != "same-origin" && fs != "same-site" && fs != "none"
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		// sandboxed iframe / file:// 页面会发 "null"：无法与 Host 比对，按跨站处理。
+		if o == "null" {
+			return true
+		}
+		if u, err := url.Parse(o); err == nil && u.Host != "" && u.Host != r.Host {
+			return true
+		}
+	}
+	if ref := r.Header.Get("Referer"); ref != "" {
+		if u, err := url.Parse(ref); err == nil && u.Host != "" && u.Host != r.Host {
+			return true
+		}
+	}
+	return false
 }
 
 // apiKey 当前生效密钥（Live 优先，回落静态字段）。
@@ -975,11 +1010,23 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	// 并进 freeId 那一行；面板这里再列一次是因为面板列表自己拼（不读 /v1/models），
 	// 且这行要和其它行一样带繁忙度/倍率上下文（#310）。放在繁忙度之后：付费 id 不参与
 	// /v2/chat/busy 观测（它本就不是菜单行，多送一个 id 只会换来一条无意义的失败）。
+	// 若付费变体本身已出现在主目录中（如 cn:hy4flash），跳过重复条目。
+	seenIDs := make(map[string]bool, len(out))
+	for _, e := range out {
+		if id, _ := e["id"].(string); id != "" {
+			seenIDs[id] = true
+		}
+	}
 	for _, realm := range []string{"cn", "global"} {
 		if realm == "global" && !p.cfg.Upstream.GlobalEnabled {
 			continue
 		}
 		for _, mi := range p.cfg.Upstream.PaidVariantModels(realm) {
+			id := realm + ":" + mi.ID
+			if seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
 			e := panelModelEntry(realm, mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP)
 			if mi.PaidVariantOf != "" {
 				e["paid_variant_of"] = realm + ":" + mi.PaidVariantOf

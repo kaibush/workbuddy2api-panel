@@ -24,7 +24,6 @@ func (p *Panel) proxyRoutes() {
 	p.mux.HandleFunc("POST /panel/api/proxies/check", p.proxyCheck)
 	p.mux.HandleFunc("POST /panel/api/proxies/{id}/check", p.proxyCheck)
 	p.mux.HandleFunc("PUT /panel/api/proxies/health", p.proxyHealth)
-	p.mux.HandleFunc("POST /panel/api/proxies/balance", p.proxyBalance)
 	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/proxy", p.accountProxy)
 	p.mux.HandleFunc("PUT /panel/api/proxies/realm/{realm}", p.realmProxy)
 }
