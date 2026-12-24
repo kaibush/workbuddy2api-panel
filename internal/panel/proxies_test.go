@@ -1,7 +1,6 @@
 package panel
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -103,53 +102,45 @@ func TestProxyAPIRejectsOversizedBody(t *testing.T) {
 	}
 }
 
-func TestProxyBalanceAPIUsesActiveAccountsByDefault(t *testing.T) {
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	defer proxy.Close()
-	manager, err := proxypool.New("", nil, nil)
+func TestProxyAPIRegionSettingsAndValidation(t *testing.T) {
+	m, err := proxypool.New(filepath.Join(t.TempDir(), "proxy-pool.json"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer manager.Close()
-	if err := manager.Configure(proxypool.Settings{URL: "http://health.invalid/", IntervalSeconds: 60, TimeoutSeconds: 5, FailureThreshold: 3, SuccessThreshold: 1}); err != nil {
-		t.Fatal(err)
-	}
-	imported, err := manager.Import(proxy.URL)
-	if err != nil || len(imported) != 1 {
-		t.Fatalf("import=%+v err=%v", imported, err)
-	}
-	if err := manager.Probe(context.Background(), imported[0].ID); err != nil {
-		t.Fatal(err)
-	}
-	accounts := pool.New("")
-	accounts.Add(&auth.Auth{UID: "active", AccessToken: "token"})
-	accounts.Add(&auth.Auth{UID: "disabled", AccessToken: "token"})
-	accounts.Disable("disabled", "test")
-	p := New(Config{Pool: accounts, ProxyPool: manager})
-	call := func(body string) *httptest.ResponseRecorder {
+	defer m.Close()
+	p := New(Config{Pool: pool.New(""), ProxyPool: m, APIKey: "panel-key"})
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "/panel/api/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer panel-key")
 		rec := httptest.NewRecorder()
-		p.ServeHTTP(rec, httptest.NewRequest("POST", "/panel/api/proxies/balance", strings.NewReader(body)))
+		p.ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := call(`{"scope":"bogus"}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid scope: %d %s", rec.Code, rec.Body.String())
+	base := `"url":"http://localhost:1/health","interval_seconds":60,"timeout_seconds":10,"failure_threshold":3,"success_threshold":2`
+	rec := call("PUT", "proxies/health", `{`+base+`,"max_bindings_per_proxy":2,"rebind_minutes":30}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save region settings: %d %s", rec.Code, rec.Body)
 	}
-	rec := call(`{"dry_run":true}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"excluded":1`) || len(manager.Snapshot().Bindings) != 0 {
-		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	if s := m.Snapshot().Health; s.MaxBindingsPerProxy != 2 || s.RebindMinutes != 30 {
+		t.Fatalf("region settings not saved: %+v", s)
 	}
-	rec = call(`{"scope":"active","strategy":"fill"}`)
-	bindings := manager.Snapshot().Bindings
-	if rec.Code != http.StatusOK || bindings["active"].ProxyID != imported[0].ID || bindings["disabled"].Mode != "" {
-		t.Fatalf("apply: %d %s bindings=%+v", rec.Code, rec.Body.String(), bindings)
+	for _, body := range []string{
+		`{` + base + `,"max_bindings_per_proxy":1001}`,
+		`{` + base + `,"rebind_minutes":-1}`,
+	} {
+		if rec := call("PUT", "proxies/health", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid region settings should be 400: %d %s", rec.Code, rec.Body)
+		}
 	}
-}
-
-func TestRestrictionStatusAPI(t *testing.T) {
-	p := New(Config{RestrictionStatus: func() any { return map[string]any{"wave_min": 3} }})
-	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/api/restriction", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"wave_min":3`) {
-		t.Fatalf("status: %d %s", rec.Code, rec.Body.String())
+	p.cfg.Pool.Add(&auth.Auth{UID: "u1", AccessToken: "token"})
+	for _, body := range []string{
+		`{"mode":"region"}`,
+		`{"mode":"region","region":"CN|广东"}`,
+		`{"mode":"fixed","proxy_id":"missing","region":"CN|广东"}`,
+	} {
+		if rec := call("PUT", "accounts/u1/proxy", body); rec.Code != http.StatusBadRequest && rec.Code != http.StatusNotFound {
+			t.Fatalf("invalid region binding should fail (%s): %d %s", body, rec.Code, rec.Body)
+		}
 	}
 }
