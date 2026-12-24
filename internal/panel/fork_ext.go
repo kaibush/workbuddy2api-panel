@@ -19,12 +19,13 @@ func init() {
 	}
 }
 
-// registerForkRoutes 集中挂载 fork 扩展路由（静态扩展脚本、11140 熔断状态、账号详情、代理均衡）。
+// registerForkRoutes 集中挂载 fork 扩展路由（静态扩展脚本、11140 熔断状态、账号详情、代理均衡与批量删除）。
 func (p *Panel) registerForkRoutes() {
 	p.mux.HandleFunc("GET /panel/fork_ext.js", p.forkExtScript)
 	p.mux.HandleFunc("GET /panel/api/restriction", p.restrictionStatus)
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/detail", p.accountDetail)
 	p.mux.HandleFunc("POST /panel/api/proxies/balance", p.proxyBalance)
+	p.mux.HandleFunc("POST /panel/api/proxies/batch-delete", p.proxyBatchDelete)
 }
 
 // forkExtScript 输出 fork 前端扩展脚本（同源脚本，满足严格 CSP script-src 'self'）。

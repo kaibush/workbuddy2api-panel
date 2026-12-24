@@ -37,9 +37,12 @@ if (typeof renderProxies === 'function') {
     _forkOrigRenderProxies();
     if (!proxyData || !$('proxySummary')) return;
     const list = proxyData.proxies || [];
+    const groups = typeof proxyGroups === 'function' ? proxyGroups(list) : [];
     const healthy = list.filter(p => p.status === 'healthy').length;
     const bound = list.reduce((sum, p) => sum + (Number(p.bound_count) || 0), 0);
-    $('proxySummary').textContent = list.length + ' 个代理 · ' + healthy + ' 个可用 · ' + bound + ' 个账号固定绑定';
+    const regionPart = groups.length ? (' · ' + groups.length + ' 个地区') : '';
+    $('proxySummary').textContent = list.length + ' 个代理' + regionPart + ' · ' + healthy + ' 个可用 · ' + bound + ' 个账号绑定';
+    if (typeof enhanceProxyBatchUI === 'function') enhanceProxyBatchUI();
   };
 }
 
@@ -563,4 +566,335 @@ if ($('btnHostedProbeSave')) $('btnHostedProbeSave').onclick = () => saveHostedP
 if ($('hostedProbeBox')) {
   $('hostedProbeBox').addEventListener('input', () => { hostedProbeDirty = true; renderHostedProbeHint(); });
   $('hostedProbeBox').addEventListener('change', () => { hostedProbeDirty = true; renderHostedProbeHint(); });
+}
+
+/* ── 代理池低耦合批量删除 / 一键解绑删除 ────────────────────────────────── */
+const proxySelectedIDs = new Set();
+let proxyBatchBusy = false;
+let proxyBatchDelegated = false;
+
+function isRealNode(el) {
+  return Boolean(el && typeof el === 'object' && el.nodeType === 1);
+}
+
+function ensureProxyBatchStyle() {
+  if (typeof document === 'undefined' || !isRealNode(document.head) || typeof document.createElement !== 'function') return;
+  if (isRealNode($('forkProxyBatchStyle'))) return;
+  const st = document.createElement('style');
+  if (!isRealNode(st)) return;
+  st.id = 'forkProxyBatchStyle';
+  st.textContent =
+    '.proxy-batch-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 18px 12px}' +
+    '.proxy-batch-bar .proxy-batch-info{font-size:12.5px;color:var(--ink-2);margin-right:auto}' +
+    '.proxy-sel-col{width:34px;text-align:center;padding-left:12px!important;padding-right:4px!important}' +
+    '.proxy-sel-col input[type="checkbox"]{cursor:pointer}';
+  document.head.appendChild(st);
+}
+
+function proxyRealmBindingsOf(id) {
+  const realms = (proxyData && proxyData.realms) || {};
+  const out = [];
+  for (const r of ['cn', 'global']) {
+    const b = realms[r];
+    if (b && b.mode === 'fixed' && b.proxy_id === id) out.push(r);
+  }
+  return out;
+}
+
+function proxyVisibleListForBatch() {
+  const list = (proxyData && proxyData.proxies) || [];
+  const region = typeof proxyRegion === 'string' ? proxyRegion : '';
+  if (!region) return list;
+  const keyFn = typeof proxyRegionKey === 'function' ? proxyRegionKey : (p => String(p?.region_key || ''));
+  return list.filter(p => region === '__unknown__' ? !keyFn(p) : keyFn(p) === region);
+}
+
+function formatRealmLabels(realms) {
+  const names = { cn: '国内版', global: '国际版' };
+  return (realms || []).map(r => names[r] || r).join('、');
+}
+
+function buildBatchDeleteConfirmText(label, preview) {
+  const lines = [label + '：将删除 ' + preview.deleted + ' 个代理'];
+  const unbindParts = [];
+  if (preview.unbound_accounts > 0) unbindParts.push(preview.unbound_accounts + ' 个账号绑定');
+  if (preview.unbound_realms && preview.unbound_realms.length) {
+    unbindParts.push(preview.unbound_realms.length + ' 个分区默认出口（' + formatRealmLabels(preview.unbound_realms) + '）');
+  }
+  if (unbindParts.length) {
+    lines.push('将自动解除 ' + unbindParts.join('、') + '，解除后账号恢复默认随机/直连（显式直连账号不受影响）。');
+  }
+  lines.push('删除后代理池剩余 ' + preview.remaining + ' 个代理。确定继续？');
+  return lines.join('\n');
+}
+
+function setProxyBatchDisabled(disabled) {
+  for (const id of [
+    'proxyBatchSelectFiltered', 'proxyBatchClearSel', 'proxyBatchDeleteSel',
+    'proxyBatchDeleteUnhealthy', 'proxyBatchDeleteDisabled', 'proxyBatchDeleteRegion', 'proxyBatchDeleteAll',
+  ]) {
+    const btn = $(id);
+    if (isRealNode(btn)) btn.disabled = disabled;
+  }
+}
+
+async function runProxyBatchDelete(reqBody, label, triggerBtn) {
+  if (proxyBatchBusy) return;
+  proxyBatchBusy = true;
+  if (triggerBtn) triggerBtn.disabled = true;
+  setProxyBatchDisabled(true);
+  try {
+    const preResp = await api('proxies/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify(Object.assign({}, reqBody, { dry_run: true })),
+    });
+    const preview = preResp && preResp.result;
+    if (!preview || !preview.deleted) {
+      toast('没有可删除的代理', 'warn');
+      return;
+    }
+    if (typeof confirm === 'function' && !confirm(buildBatchDeleteConfirmText(label, preview))) {
+      return;
+    }
+    const resp = await api('proxies/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify(Object.assign({}, reqBody, { dry_run: false })),
+    });
+    const res = (resp && resp.result) || {};
+    const deletedIds = Array.isArray(res.deleted_ids) ? res.deleted_ids : [];
+    for (const id of deletedIds) proxySelectedIDs.delete(id);
+    if (typeof proxyEditID !== 'undefined' && proxyEditID && deletedIds.includes(proxyEditID)) {
+      proxyEditID = null;
+      if (isRealNode($('proxyEditor'))) $('proxyEditor').hidden = true;
+    }
+    const extra = [];
+    if (res.unbound_accounts > 0) extra.push('自动解绑 ' + res.unbound_accounts + ' 个账号');
+    if (res.unbound_realms && res.unbound_realms.length) extra.push('清除分区默认 ' + formatRealmLabels(res.unbound_realms));
+    toast('已删除 ' + (res.deleted || 0) + ' 个代理' + (extra.length ? '（' + extra.join('，') + '）' : ''), 'ok');
+    if (typeof loadProxies === 'function') await loadProxies(true);
+    if (typeof loadOverview === 'function') loadOverview(true);
+  } catch (e) {
+    toast('删除失败：' + (e && e.message ? e.message : e), 'err');
+  } finally {
+    proxyBatchBusy = false;
+    if (triggerBtn) triggerBtn.disabled = false;
+    syncProxyBatchToolbar();
+  }
+}
+
+function ensureProxyBatchContainers() {
+  const viewEl = $('view-proxies');
+  if (!isRealNode(viewEl) || typeof viewEl.querySelector !== 'function') return false;
+  ensureProxyBatchStyle();
+
+  const bleed = viewEl.querySelector('.proxy-section.bleed');
+  const tblWrap = bleed && typeof bleed.querySelector === 'function' ? bleed.querySelector('.tbl-wrap') : null;
+  if (isRealNode(bleed) && isRealNode(tblWrap) && !isRealNode($('proxyBatchBar')) && typeof document.createElement === 'function') {
+    const bar = document.createElement('div');
+    bar.id = 'proxyBatchBar';
+    bar.className = 'proxy-batch-bar';
+    setHTML(bar,
+      '<span class="proxy-batch-info" id="proxyBatchInfo">未选择代理</span>' +
+      '<button type="button" class="xs ghost" id="proxyBatchSelectFiltered">全选筛选</button>' +
+      '<button type="button" class="xs ghost" id="proxyBatchClearSel">清空选择</button>' +
+      '<button type="button" class="xs danger" id="proxyBatchDeleteSel">删除所选</button>' +
+      '<button type="button" class="xs danger" id="proxyBatchDeleteUnhealthy">删除异常</button>' +
+      '<button type="button" class="xs danger" id="proxyBatchDeleteDisabled" hidden>删除停用</button>' +
+      '<button type="button" class="xs danger" id="proxyBatchDeleteRegion" hidden>删除当前地区</button>' +
+      '<button type="button" class="xs danger" id="proxyBatchDeleteAll">一键清空代理池</button>');
+    bleed.insertBefore(bar, tblWrap);
+
+    $('proxyBatchSelectFiltered').onclick = () => {
+      for (const p of proxyVisibleListForBatch()) proxySelectedIDs.add(p.id);
+      syncProxyBatchCheckboxes();
+      syncProxyBatchToolbar();
+    };
+    $('proxyBatchClearSel').onclick = () => {
+      proxySelectedIDs.clear();
+      syncProxyBatchCheckboxes();
+      syncProxyBatchToolbar();
+    };
+    $('proxyBatchDeleteSel').onclick = () => {
+      const ids = [...proxySelectedIDs];
+      if (!ids.length) return;
+      runProxyBatchDelete({ ids, unbind: true }, '批量删除所选代理', $('proxyBatchDeleteSel'));
+    };
+    $('proxyBatchDeleteUnhealthy').onclick = () =>
+      runProxyBatchDelete({ scope: 'unhealthy', unbind: true }, '删除全部异常代理', $('proxyBatchDeleteUnhealthy'));
+    $('proxyBatchDeleteDisabled').onclick = () =>
+      runProxyBatchDelete({ scope: 'disabled', unbind: true }, '删除全部停用代理', $('proxyBatchDeleteDisabled'));
+    $('proxyBatchDeleteRegion').onclick = () => {
+      const region = typeof proxyRegion === 'string' ? proxyRegion : '';
+      if (!region) return;
+      runProxyBatchDelete({ scope: 'region', region, unbind: true }, '删除当前地区代理', $('proxyBatchDeleteRegion'));
+    };
+    $('proxyBatchDeleteAll').onclick = () =>
+      runProxyBatchDelete({ scope: 'all', unbind: true }, '一键清空代理池', $('proxyBatchDeleteAll'));
+  }
+
+  const headRow = viewEl.querySelector('.proxy-table thead tr');
+  if (isRealNode(headRow) && !isRealNode($('proxySelectAllPage')) && typeof document.createElement === 'function') {
+    const th = document.createElement('th');
+    th.className = 'proxy-sel-col';
+    setHTML(th, '<input type="checkbox" id="proxySelectAllPage" aria-label="全选本页代理" title="全选本页代理">');
+    headRow.insertBefore(th, headRow.firstChild);
+    const allCb = $('proxySelectAllPage');
+    if (isRealNode(allCb)) {
+      allCb.onchange = () => {
+        const body = $('proxyBody');
+        if (!isRealNode(body) || typeof body.querySelectorAll !== 'function') return;
+        for (const cb of body.querySelectorAll('input[data-proxy-select]')) {
+          const id = cb.dataset.proxySelect;
+          if (!id) continue;
+          cb.checked = allCb.checked;
+          if (allCb.checked) proxySelectedIDs.add(id);
+          else proxySelectedIDs.delete(id);
+        }
+        syncProxyBatchToolbar();
+      };
+    }
+  }
+
+  if (!proxyBatchDelegated && isRealNode($('proxyBody'))) {
+    proxyBatchDelegated = true;
+    $('proxyBody').addEventListener('change', ev => {
+      const target = ev.target;
+      if (!target || typeof target.matches !== 'function' || !target.matches('input[data-proxy-select]')) return;
+      const id = target.dataset.proxySelect;
+      if (!id) return;
+      if (target.checked) proxySelectedIDs.add(id);
+      else proxySelectedIDs.delete(id);
+      syncProxyBatchToolbar();
+    });
+    // 捕获阶段拦截已绑定代理的单行删除：自动解绑并删除，无需先手动逐个解绑账号/分区。
+    $('proxyBody').addEventListener('click', ev => {
+      const btn = ev.target && typeof ev.target.closest === 'function'
+        ? ev.target.closest('button[data-proxy-action="remove"]') : null;
+      if (!btn) return;
+      const id = btn.dataset && btn.dataset.id;
+      if (!id) return;
+      const item = ((proxyData && proxyData.proxies) || []).find(p => p.id === id);
+      if (!item) return;
+      const hasBindings = (Number(item.bound_count) || 0) > 0 || proxyRealmBindingsOf(id).length > 0;
+      if (!hasBindings) return;
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+      runProxyBatchDelete({ ids: [id], unbind: true }, '解绑并删除代理「' + (item.name || id) + '」', btn);
+    }, true);
+  }
+  return true;
+}
+
+function syncProxyBatchCheckboxes() {
+  const body = $('proxyBody');
+  if (!isRealNode(body) || typeof body.querySelectorAll !== 'function') return;
+  for (const cb of body.querySelectorAll('input[data-proxy-select]')) {
+    cb.checked = proxySelectedIDs.has(cb.dataset.proxySelect);
+  }
+}
+
+function syncProxyBatchToolbar() {
+  const list = (proxyData && proxyData.proxies) || [];
+  const visible = proxyVisibleListForBatch();
+  const unhealthyCount = list.filter(p => p.enabled && p.status === 'unhealthy').length;
+  const disabledCount = list.filter(p => !p.enabled).length;
+  const selectedCount = proxySelectedIDs.size;
+  const region = typeof proxyRegion === 'string' ? proxyRegion : '';
+
+  const info = $('proxyBatchInfo');
+  if (isRealNode(info)) {
+    info.textContent = selectedCount > 0
+      ? ('已选 ' + selectedCount + ' / ' + list.length + ' 个代理（删除将自动解绑关联账号与分区）')
+      : ('共 ' + list.length + ' 个代理 · 可多选批量删除，或直接点行尾垃圾桶解绑并删除');
+  }
+  const selFiltered = $('proxyBatchSelectFiltered');
+  if (isRealNode(selFiltered)) {
+    selFiltered.disabled = proxyBatchBusy || !visible.length;
+    selFiltered.textContent = region ? ('全选本地区 (' + visible.length + ')') : ('全选全部 (' + visible.length + ')');
+  }
+  const clearSel = $('proxyBatchClearSel');
+  if (isRealNode(clearSel)) clearSel.disabled = proxyBatchBusy || selectedCount === 0;
+  const delSel = $('proxyBatchDeleteSel');
+  if (isRealNode(delSel)) {
+    delSel.disabled = proxyBatchBusy || selectedCount === 0;
+    delSel.textContent = selectedCount > 0 ? ('删除所选 (' + selectedCount + ')') : '删除所选';
+  }
+  const delUnhealthy = $('proxyBatchDeleteUnhealthy');
+  if (isRealNode(delUnhealthy)) {
+    delUnhealthy.disabled = proxyBatchBusy || unhealthyCount === 0;
+    delUnhealthy.textContent = unhealthyCount > 0 ? ('删除异常 (' + unhealthyCount + ')') : '删除异常';
+  }
+  const delDisabled = $('proxyBatchDeleteDisabled');
+  if (isRealNode(delDisabled)) {
+    delDisabled.hidden = disabledCount === 0;
+    delDisabled.disabled = proxyBatchBusy || disabledCount === 0;
+    delDisabled.textContent = '删除停用 (' + disabledCount + ')';
+  }
+  const delRegion = $('proxyBatchDeleteRegion');
+  if (isRealNode(delRegion)) {
+    delRegion.hidden = !region || visible.length === 0;
+    delRegion.disabled = proxyBatchBusy || !region || visible.length === 0;
+    delRegion.textContent = '删除当前地区 (' + visible.length + ')';
+  }
+  const delAll = $('proxyBatchDeleteAll');
+  if (isRealNode(delAll)) {
+    delAll.disabled = proxyBatchBusy || list.length === 0;
+    delAll.textContent = list.length > 0 ? ('一键清空代理池 (' + list.length + ')') : '一键清空代理池';
+  }
+
+  const allCb = $('proxySelectAllPage');
+  const body = $('proxyBody');
+  if (isRealNode(allCb) && isRealNode(body) && typeof body.querySelectorAll === 'function') {
+    const pageBoxes = [...body.querySelectorAll('input[data-proxy-select]')];
+    const checkedOnPage = pageBoxes.filter(cb => cb.checked).length;
+    allCb.disabled = pageBoxes.length === 0;
+    allCb.checked = pageBoxes.length > 0 && checkedOnPage === pageBoxes.length;
+    allCb.indeterminate = checkedOnPage > 0 && checkedOnPage < pageBoxes.length;
+  }
+}
+
+function enhanceProxyBatchUI() {
+  if (!ensureProxyBatchContainers()) return;
+  const list = (proxyData && proxyData.proxies) || [];
+  const byId = new Map(list.map(p => [p.id, p]));
+  for (const id of [...proxySelectedIDs]) {
+    if (!byId.has(id)) proxySelectedIDs.delete(id);
+  }
+  const body = $('proxyBody');
+  if (isRealNode(body) && typeof body.querySelectorAll === 'function') {
+    for (const tr of body.querySelectorAll('tr')) {
+      const spanCell = tr.querySelector && tr.querySelector('td[colspan="9"]');
+      if (spanCell) {
+        spanCell.setAttribute('colspan', '10');
+        continue;
+      }
+      const removeBtn = tr.querySelector && tr.querySelector('button[data-proxy-action="remove"]');
+      const id = removeBtn && removeBtn.dataset ? removeBtn.dataset.id : '';
+      if (!id) continue;
+      if (!tr.querySelector('input[data-proxy-select]') && typeof document.createElement === 'function') {
+        const td = document.createElement('td');
+        td.className = 'proxy-sel-col';
+        const checked = proxySelectedIDs.has(id) ? ' checked' : '';
+        const item = byId.get(id);
+        setHTML(td, '<input type="checkbox" data-proxy-select="' + esc(id) + '" aria-label="' +
+          esc('选择 ' + ((item && item.name) || id)) + '"' + checked + '>');
+        tr.insertBefore(td, tr.firstChild);
+      }
+      const item = byId.get(id);
+      if (item && removeBtn) {
+        const boundCount = Number(item.bound_count) || 0;
+        const realms = proxyRealmBindingsOf(id);
+        if (boundCount > 0 || realms.length > 0) {
+          removeBtn.disabled = false;
+          const parts = [];
+          if (boundCount > 0) parts.push(boundCount + ' 个账号');
+          if (realms.length > 0) parts.push('分区默认 ' + formatRealmLabels(realms));
+          const tip = '一键解绑并删除（当前已绑 ' + parts.join('、') + '）';
+          removeBtn.title = tip;
+          removeBtn.setAttribute('aria-label', tip + ' ' + (item.name || id));
+        }
+      }
+    }
+  }
+  syncProxyBatchToolbar();
 }
