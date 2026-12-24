@@ -15,6 +15,7 @@ if (typeof go === 'function') {
   go = function (v) {
     _forkOrigGo(v);
     if (v === 'restriction') loadRestriction();
+    if (v === 'accounts' && typeof syncAccountProxyRender === 'function') syncAccountProxyRender();
   };
 }
 
@@ -897,4 +898,59 @@ function enhanceProxyBatchUI() {
     }
   }
   syncProxyBatchToolbar();
+}
+
+/* ── 账号池代理状态同步与待检测区分（低耦合修复上游 overviewSig 漏算 proxy_pool） ── */
+let _forkLastProxyAccSig = '';
+
+function proxyPoolAccountSig(pd) {
+  if (!pd) return '';
+  const proxies = (Array.isArray(pd.proxies) ? pd.proxies : []).map(p => [
+    p.id || '', p.name || '', p.enabled ? 1 : 0, p.status || '', p.region_key || '', p.region_label || '',
+  ]);
+  return JSON.stringify([proxies, pd.bindings || {}, pd.realms || {}]);
+}
+
+function syncAccountProxyRender() {
+  if (typeof renderAccounts !== 'function' || typeof overviewData === 'undefined' || !overviewData || !Array.isArray(overviewData.accounts)) return;
+  const sig = proxyPoolAccountSig(typeof proxyData !== 'undefined' ? proxyData : null);
+  if (sig !== _forkLastProxyAccSig) {
+    renderAccounts(overviewData.accounts);
+  }
+}
+
+if (typeof accountProxyHTML === 'function') {
+  const _forkOrigAccountProxyHTML = accountProxyHTML;
+  accountProxyHTML = function (uid) {
+    const html = _forkOrigAccountProxyHTML(uid);
+    if (!html || typeof proxyData === 'undefined' || !proxyData) return html;
+    const binding = proxyData.bindings && proxyData.bindings[uid];
+    if (!binding || binding.mode !== 'fixed') return html;
+    const list = Array.isArray(proxyData.proxies) ? proxyData.proxies : [];
+    const selected = list.find(p => p.id === binding.proxy_id);
+    if (selected && selected.enabled && selected.status === 'pending') {
+      return html.replace(
+        '<span class="proxy-binding-error">绑定代理不可用</span>',
+        '<span class="proxy-binding-error" style="color:var(--warn)">绑定代理待检测</span>'
+      );
+    }
+    return html;
+  };
+}
+
+if (typeof renderAccounts === 'function') {
+  const _forkOrigRenderAccounts = renderAccounts;
+  renderAccounts = function (list) {
+    _forkLastProxyAccSig = proxyPoolAccountSig(typeof proxyData !== 'undefined' ? proxyData : null);
+    return _forkOrigRenderAccounts(list);
+  };
+}
+
+if (typeof loadOverview === 'function') {
+  const _forkOrigLoadOverview = loadOverview;
+  loadOverview = async function (quiet) {
+    const res = await _forkOrigLoadOverview(quiet);
+    syncAccountProxyRender();
+    return res;
+  };
 }

@@ -365,3 +365,142 @@ vm.runInContext(extSrc, sandbox, { filename: 'fork_ext.js' });
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
+
+func TestForkExtAccountProxySyncAndPendingLabel(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+let renderCount = 0;
+let lastRenderedHTML = '';
+let overviewPayload = null;
+let overviewSig = '';
+
+const sandbox = {
+  document: { head: null, createElement: () => ({}), getElementById: () => null },
+  $: () => null,
+  esc: s => String(s == null ? '' : s),
+  setHTML: () => {},
+  toast: () => {},
+  proxyData: null,
+  overviewData: null,
+  proxyRegion: '',
+  TITLES: {},
+  DURATION_FIELDS: [],
+  accountProxyHTML(uid) {
+    const b = sandbox.proxyData && sandbox.proxyData.bindings && sandbox.proxyData.bindings[uid];
+    if (!b || b.mode !== 'fixed') return '';
+    const p = (sandbox.proxyData.proxies || []).find(x => x.id === b.proxy_id);
+    const bad = !p || p.status !== 'healthy' || !p.enabled;
+    return '<div class="account-proxy">' + (p ? p.name : 'missing') + (bad ? '<span class="proxy-binding-error">绑定代理不可用</span>' : '') + '</div>';
+  },
+  renderAccounts(list) {
+    renderCount++;
+    lastRenderedHTML = list.map(a => sandbox.accountProxyHTML(a.uid)).join('');
+  },
+  async loadOverview() {
+    const d = overviewPayload;
+    sandbox.overviewData = d;
+    if (d.proxy_pool) sandbox.proxyData = d.proxy_pool;
+    // 复现上游 app.js 的行为：overviewSig 只包含 accounts 与 model_locks，不含 proxy_pool。
+    const sig = JSON.stringify([d.accounts || [], d.model_locks || []]);
+    if (sig !== overviewSig) {
+      overviewSig = sig;
+      sandbox.renderAccounts(d.accounts || []);
+    }
+  },
+  go() {},
+  console, Set, Map, Array, Object, Number, String, Boolean, JSON, Promise,
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync('fork_ext.js', 'utf8'), sandbox, { filename: 'fork_ext.js' });
+
+(async () => {
+  const accounts = [{ uid: 'u1', nickname: 'alice' }];
+
+  // 1) 代理 pending 时显示「绑定代理待检测」，而非红字「绑定代理不可用」
+  overviewPayload = {
+    accounts,
+    model_locks: [],
+    proxy_pool: {
+      proxies: [{ id: 'p1', name: '1.1.1.1:3129', enabled: true, status: 'pending', latency_ms: 0 }],
+      bindings: { u1: { mode: 'fixed', proxy_id: 'p1' } },
+      realms: {},
+    },
+  };
+  await sandbox.loadOverview(true);
+  assert.strictEqual(renderCount, 1);
+  assert.ok(lastRenderedHTML.includes('绑定代理待检测'), 'pending proxy should show 待检测: ' + lastRenderedHTML);
+  assert.ok(!lastRenderedHTML.includes('绑定代理不可用'), 'pending proxy should not show 不可用');
+
+  // 2) 账号未变、仅 proxy_pool 探测变 healthy：必须触发重绘并清除警告
+  overviewPayload = {
+    accounts,
+    model_locks: [],
+    proxy_pool: {
+      proxies: [{ id: 'p1', name: '1.1.1.1:3129', enabled: true, status: 'healthy', latency_ms: 250, region_key: 'US', region_label: '美国' }],
+      bindings: { u1: { mode: 'fixed', proxy_id: 'p1' } },
+      realms: {},
+    },
+  };
+  await sandbox.loadOverview(true);
+  assert.strictEqual(renderCount, 2, 'proxy status change must re-render accounts table');
+  assert.ok(!lastRenderedHTML.includes('proxy-binding-error'), 'healthy proxy should clear warning: ' + lastRenderedHTML);
+
+  // 3) 仅 latency_ms 波动（状态/绑定未变）：不应触发无意义重绘
+  overviewPayload = {
+    accounts,
+    model_locks: [],
+    proxy_pool: {
+      proxies: [{ id: 'p1', name: '1.1.1.1:3129', enabled: true, status: 'healthy', latency_ms: 310, region_key: 'US', region_label: '美国' }],
+      bindings: { u1: { mode: 'fixed', proxy_id: 'p1' } },
+      realms: {},
+    },
+  };
+  await sandbox.loadOverview(true);
+  assert.strictEqual(renderCount, 2, 'latency jitter alone must not re-render accounts table');
+
+  // 4) 代理真变 unhealthy：必须重绘并恢复红字「绑定代理不可用」
+  overviewPayload = {
+    accounts,
+    model_locks: [],
+    proxy_pool: {
+      proxies: [{ id: 'p1', name: '1.1.1.1:3129', enabled: true, status: 'unhealthy', latency_ms: 0 }],
+      bindings: { u1: { mode: 'fixed', proxy_id: 'p1' } },
+      realms: {},
+    },
+  };
+  await sandbox.loadOverview(true);
+  assert.strictEqual(renderCount, 3, 'unhealthy status must re-render accounts table');
+  assert.ok(lastRenderedHTML.includes('绑定代理不可用'), 'unhealthy proxy must show 不可用');
+
+  // 5) 在代理页更新 proxyData 后切回账号页 go('accounts')：立即同步重绘，不必等 5s 轮询
+  sandbox.proxyData = {
+    proxies: [{ id: 'p2', name: '2.2.2.2:3129', enabled: true, status: 'healthy' }],
+    bindings: { u1: { mode: 'fixed', proxy_id: 'p2' } },
+    realms: {},
+  };
+  sandbox.go('accounts');
+  assert.strictEqual(renderCount, 4, 'switching back to accounts view must sync updated proxyData');
+  assert.ok(lastRenderedHTML.includes('2.2.2.2:3129') && !lastRenderedHTML.includes('proxy-binding-error'));
+
+  console.log('ACCOUNT_PROXY_SYNC_OK');
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-e", script)
+	cmd.Dir = "."
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node account proxy sync test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "ACCOUNT_PROXY_SYNC_OK") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
