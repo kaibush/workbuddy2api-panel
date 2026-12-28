@@ -423,6 +423,13 @@ func (p *Panel) routes() {
 	// 对话级积分归集：一次对话花了多少（只读，扫请求归档，受归档保留期限制）。
 	p.mux.HandleFunc("GET /panel/api/usage/conversations", p.usageConversations)
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
+	// 外部设备令牌（X-Device-Token）内存推送 API（见 device_token.go）。
+	p.mux.HandleFunc("GET /panel/api/device_token", p.deviceTokenGet)
+	p.mux.HandleFunc("PUT /panel/api/device_token", p.deviceTokenPut)
+	p.mux.HandleFunc("DELETE /panel/api/device_token", p.deviceTokenDelete)
+	p.mux.HandleFunc("POST /panel/api/device_token/refresh", p.deviceTokenRefresh)
+	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.accountDeviceTokenPut)
+	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.accountDeviceTokenDelete)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
 	// 模型缓存时间统计（辅助设置会话粘性）：每模型样本统计与建议 TTL。
@@ -1027,18 +1034,17 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// CN 域：有可用 CN 账号才查（此前无条件 Pool.Pick()+FetchModels——选中 global
-	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。
+	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。首号探测
+	// 失败顺延下一个号（最多 upstream.CatalogProbeAccounts 个），不是只认 uids[0]。
 	var cnAcct, globalAcct *auth.Auth // 供下方模型繁忙度复用同一批账号
-	if uids := p.cfg.Pool.AvailableUIDsForRealm("cn"); len(uids) > 0 {
-		if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-			cnAcct = acct
-			infos, err := p.cfg.Upstream.FetchModels(acct)
-			if err != nil {
-				catalogErrs = append(catalogErrs, "cn: "+err.Error())
-			} else {
-				for _, mi := range infos {
-					out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
-				}
+	if accts := p.cfg.Pool.RealmAuths("cn", upstream.CatalogProbeAccounts); len(accts) > 0 {
+		infos, used, err := p.cfg.Upstream.FetchModelsFirstOK(accts)
+		cnAcct = used
+		if err != nil {
+			catalogErrs = append(catalogErrs, "cn: "+err.Error())
+		} else {
+			for _, mi := range infos {
+				out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
 			}
 		}
 	}
@@ -1046,17 +1052,15 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	// global 域：路由开关开且有可用 global 账号才查（独立目录端点，FetchGlobalModelInfos；
 	// Upstream.GlobalEnabled 是探测侧同一道闸，与 main 装配的 config global.enabled 一致）。
 	if p.cfg.Upstream.GlobalEnabled {
-		if uids := p.cfg.Pool.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-				globalAcct = acct
-				infos := p.cfg.Upstream.FetchGlobalModelInfos(acct)
-				if len(infos) == 0 {
-					catalogErrs = append(catalogErrs, "global: 上游未返回可用模型")
-				} else {
-					efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
-					for _, mi := range infos {
-						out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
-					}
+		if accts := p.cfg.Pool.RealmAuths("global", upstream.CatalogProbeAccounts); len(accts) > 0 {
+			infos, used := p.cfg.Upstream.FetchGlobalModelInfosAny(accts)
+			globalAcct = used
+			if len(infos) == 0 {
+				catalogErrs = append(catalogErrs, "global: 上游未返回可用模型")
+			} else {
+				efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
+				for _, mi := range infos {
+					out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
 				}
 			}
 		}
@@ -1675,6 +1679,10 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
+	}
+	// 账号删除时清掉它对应的内存推送设备令牌（社区口径：随账号清理，防残留串号）。
+	if p.cfg.Upstream != nil {
+		p.cfg.Upstream.ClearPushedDeviceToken(uid)
 	}
 	fileMsg := ""
 	if a.FilePath != "" {
