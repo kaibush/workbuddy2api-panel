@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/proxypool"
 )
 
 type accountDetailResponse struct {
@@ -49,6 +51,9 @@ type accountDetailResponse struct {
 	ProxyMode         string    `json:"proxy_mode,omitempty"`
 	ProxyID           string    `json:"proxy_id,omitempty"`
 	ProxyName         string    `json:"proxy_name,omitempty"`
+
+	RecentExits      []proxypool.ExitRecord `json:"recent_exits,omitempty"`
+	ExitHistoryError bool                   `json:"exit_history_error,omitempty"`
 }
 
 func (p *Panel) accountDetail(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +134,9 @@ func (p *Panel) accountDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if p.cfg.ProxyPool != nil {
+		exits, err := p.cfg.ProxyPool.RecentExits(uid)
+		resp.RecentExits = exits
+		resp.ExitHistoryError = err != nil
 		snap := p.cfg.ProxyPool.Snapshot()
 		if binding, exists := snap.Bindings[uid]; exists && binding.Mode != "" {
 			resp.ProxyMode = binding.Mode

@@ -229,6 +229,7 @@ func (m *Manager) setExitLocked(id string, info ExitInfo) {
 	}
 	prev := m.exit[id]
 	m.exit[id] = info
+	m.rememberProbedExitLocked(id, info.IP)
 	if prev.IP != info.IP {
 		kind := map[string]string{"residential": "住宅", "datacenter": "机房"}[info.Kind]
 		parts := []string{info.IP}

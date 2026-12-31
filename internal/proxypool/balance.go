@@ -9,6 +9,7 @@ import (
 const (
 	BalanceFill      = "fill"
 	BalanceRebalance = "rebalance"
+	BalanceReuseIP   = "reuse_ip"
 )
 
 // BalanceAccount 是参与代理均衡分配的账号。
@@ -36,6 +37,10 @@ type BalanceResult struct {
 	MinPerProxy   int            `json:"min_per_proxy"`
 	MaxPerProxy   int            `json:"max_per_proxy"`
 	Realms        map[string]int `json:"realms"`
+
+	ReusedIP         int `json:"reused_ip,omitempty"`
+	OlderIP          int `json:"older_ip,omitempty"`
+	UnknownIPProxies int `json:"unknown_ip_proxies,omitempty"`
 }
 
 type balanceTarget struct {
@@ -53,13 +58,13 @@ type balanceProxy struct {
 
 // Balance 把账号固定绑定到启用且健康的代理上。fill 保留仍可用的固定绑定，
 // 只补未绑定或绑定失效的账号；rebalance 在尽量少换出口的前提下把数量差压到 1。
-// 显式直连属于人工决策，两种策略都不会覆盖。
+// reuse_ip 优先复用账号的历史出口，只均衡分配未命中的账号。所有策略跳过显式直连。
 func (m *Manager) Balance(accounts []BalanceAccount, opts BalanceOptions) (BalanceResult, error) {
 	if opts.Strategy == "" {
 		opts.Strategy = BalanceFill
 	}
-	if opts.Strategy != BalanceFill && opts.Strategy != BalanceRebalance {
-		return BalanceResult{}, errors.New("balance strategy must be fill or rebalance")
+	if opts.Strategy != BalanceFill && opts.Strategy != BalanceRebalance && opts.Strategy != BalanceReuseIP {
+		return BalanceResult{}, errors.New("balance strategy must be fill, rebalance or reuse_ip")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -111,29 +116,32 @@ func (m *Manager) Balance(accounts []BalanceAccount, opts BalanceOptions) (Balan
 
 	assign := make(map[string]string, len(targets))
 	var pending []balanceTarget
-	if opts.Strategy == BalanceFill {
+	switch opts.Strategy {
+	case BalanceRebalance:
+		pending = m.keepForRebalance(targets, proxies, byID, assign)
+	case BalanceReuseIP:
+		var err error
+		pending, err = m.reuseExitIPs(targets, proxies, byID, assign, &result)
+		if err != nil {
+			return BalanceResult{}, err
+		}
+	case BalanceFill:
 		for _, target := range targets {
 			p := byID[target.current]
 			if p == nil {
 				pending = append(pending, target)
 				continue
 			}
-			assign[target.UID] = p.id
-			p.load++
-			p.realm[realmKeyOrUnknown(target.Realm)]++
+			p.assign(target, assign)
 		}
 		for _, p := range proxies {
 			p.cap = len(targets)
 		}
-	} else {
-		pending = m.keepForRebalance(targets, proxies, byID, assign)
 	}
 
 	for _, target := range pending {
 		p := chooseBalanceProxy(proxies, realmKeyOrUnknown(target.Realm))
-		assign[target.UID] = p.id
-		p.load++
-		p.realm[realmKeyOrUnknown(target.Realm)]++
+		p.assign(target, assign)
 	}
 
 	d := m.copyLocked()
@@ -155,6 +163,12 @@ func (m *Manager) Balance(accounts []BalanceAccount, opts BalanceOptions) (Balan
 		return BalanceResult{}, err
 	}
 	return result, nil
+}
+
+func (p *balanceProxy) assign(target balanceTarget, assignments map[string]string) {
+	assignments[target.UID] = p.id
+	p.load++
+	p.realm[realmKeyOrUnknown(target.Realm)]++
 }
 
 func (m *Manager) keepForRebalance(targets []balanceTarget, proxies []*balanceProxy, byID map[string]*balanceProxy, assign map[string]string) []balanceTarget {
@@ -186,9 +200,7 @@ func (m *Manager) keepForRebalance(targets []balanceTarget, proxies []*balancePr
 				pending = append(pending, target)
 				continue
 			}
-			assign[target.UID] = p.id
-			p.load++
-			p.realm[realmKeyOrUnknown(target.Realm)]++
+			p.assign(target, assign)
 		}
 	}
 	for _, target := range targets {

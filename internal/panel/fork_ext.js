@@ -141,6 +141,19 @@ function renderAccountDetail(d) {
     { k: '签发方（Issuer）', v: d.issuer || '—', mono: true, wide: true, sub: [d.client_id ? 'client_id: ' + d.client_id : '', d.scope ? 'scope: ' + d.scope : ''].filter(Boolean).join(' · ') },
   ];
 
+  if (d.exit_history_error) {
+    items.push({ k: '历史出口 IP', v: '读取失败', wide: true });
+  } else if (d.recent_exits && d.recent_exits.length) {
+    const rows = d.recent_exits.map(record =>
+      '<tr><td>' + esc(record.ip) + '</td><td>' + esc(fmtLocalDateTime(parseAPITime(record.first_seen))) +
+      '</td><td>' + esc(fmtLocalDateTime(parseAPITime(record.last_seen))) + '</td></tr>'
+    ).join('');
+    items.push({
+      k: '历史出口 IP（最近 10 个）', wide: true, raw: true,
+      v: '<div class="tbl-wrap"><table class="acc"><thead><tr><th>IP</th><th>首次记录</th><th>最近记录</th></tr></thead><tbody>' + rows + '</tbody></table></div>',
+    });
+  }
+
   const html = '<div class="acc-detail-grid">' + items.map(item =>
     '<div class="acc-detail-item' + (item.wide ? ' wide' : '') + '">' +
       '<div class="acc-detail-k">' + esc(item.k) + '</div>' +
@@ -195,6 +208,26 @@ if ($('thAccImported')) {
   };
 }
 
+function installProxyIPReuse() {
+  const strategy = $('proxyBalanceStrategy'), result = $('proxyBalanceResult');
+  if (!strategy || !result || strategy.querySelector('option[value="reuse_ip"]')) return;
+  const option = document.createElement('option');
+  option.value = 'reuse_ip';
+  option.textContent = '换池复用历史出口 IP';
+  strategy.appendChild(option);
+  const note = document.createElement('div');
+  note.className = 'note';
+  note.id = 'proxyReuseIPNote';
+  note.textContent = '请等新池出口 IP 探测完成后再预览。按账号从最近用过的 IP 开始匹配，找不到时保留健康绑定或按负载分配，节点间的账号数可能不均。';
+  note.hidden = strategy.value !== 'reuse_ip';
+  result.before(note);
+  strategy.addEventListener('change', () => {
+    note.hidden = strategy.value !== 'reuse_ip';
+    result.textContent = '';
+  });
+}
+installProxyIPReuse();
+
 async function runProxyBalance(dryRun) {
   const preview = $('proxyBalancePreview'), apply = $('proxyBalanceApply'), out = $('proxyBalanceResult');
   const body = { scope: $('proxyBalanceScope').value, strategy: $('proxyBalanceStrategy').value, dry_run: dryRun };
@@ -204,7 +237,12 @@ async function runProxyBalance(dryRun) {
     const r = await api('proxies/balance', { method: 'POST', body: JSON.stringify(body) });
     const x = r.result || {};
     const realms = Object.entries(x.realms || {}).map(([k, v]) => ({ cn: '国内版', global: '国际版', unknown: '未知域' }[k] || k) + ' ' + v).join('，') || '无';
-    out.textContent = (dryRun ? '预览' : '已应用') + '：' + x.accounts + ' 个账号 → ' + x.proxies + ' 个健康代理；变更 ' + x.changed + '，保留 ' + x.kept +
+    const reuse = body.strategy === 'reuse_ip'
+      ? '；复用出口 IP ' + (x.reused_ip || 0) + '（其中更早的 IP ' + (x.older_ip || 0) + '），未匹配 ' + (x.accounts - (x.reused_ip || 0)) +
+        (x.unknown_ip_proxies ? '；' + x.unknown_ip_proxies + ' 个健康代理的出口 IP 未知' : '')
+      : '';
+    out.textContent = (dryRun ? '预览' : '已应用') + '：' + x.accounts + ' 个账号 → ' + x.proxies + ' 个健康代理' + reuse +
+      '；节点变更 ' + x.changed + '，保留原节点 ' + x.kept +
       '；每个代理 ' + x.min_per_proxy + '–' + x.max_per_proxy + ' 个账号；' + realms +
       (x.skipped_direct ? '；跳过直连 ' + x.skipped_direct : '') + (r.excluded ? '；排除禁用 ' + r.excluded : '') + '。';
     if (!dryRun) {

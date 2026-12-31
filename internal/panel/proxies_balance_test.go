@@ -13,13 +13,16 @@ import (
 )
 
 func TestProxyBalanceAPIUsesActiveAccountsByDefault(t *testing.T) {
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"success","query":"192.0.2.42"}`))
+	}))
 	defer proxy.Close()
 	manager, err := proxypool.New("", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer manager.Close()
+	manager.SetExitLookup(true)
 	if err := manager.Configure(proxypool.Settings{URL: "http://health.invalid/", IntervalSeconds: 60, TimeoutSeconds: 5, FailureThreshold: 3, SuccessThreshold: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +54,18 @@ func TestProxyBalanceAPIUsesActiveAccountsByDefault(t *testing.T) {
 	bindings := manager.Snapshot().Bindings
 	if rec.Code != http.StatusOK || bindings["active"].ProxyID != imported[0].ID || bindings["disabled"].Mode != "" {
 		t.Fatalf("apply: %d %s bindings=%+v", rec.Code, rec.Body.String(), bindings)
+	}
+	if err := manager.Unbind("active"); err != nil {
+		t.Fatal(err)
+	}
+	detail := httptest.NewRecorder()
+	p.ServeHTTP(detail, httptest.NewRequest("GET", "/panel/api/accounts/active/detail", nil))
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"recent_exits":[{"ip":"192.0.2.42"`) {
+		t.Fatalf("history after unbind: %d %s", detail.Code, detail.Body.String())
+	}
+	rec = call(`{"strategy":"reuse_ip"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reused_ip":1`) || manager.Snapshot().Bindings["active"].ProxyID != imported[0].ID {
+		t.Fatalf("reuse: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

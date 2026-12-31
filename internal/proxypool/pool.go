@@ -196,6 +196,8 @@ type Manager struct {
 	// exit 每个节点的出口画像（ip / 国家 / 住宅或机房 / ISP），见 intel.go。
 	// 持久化不必要：重启后第一次探测会重新取。
 	exit map[string]ExitInfo
+	// fork：换池复用的账号出口历史，见 exit_history.go。
+	history exitHistory
 	// exitLookupOn 是否在健康探测时查出口画像；缺省关闭（见 SetExitLookup）。
 	exitLookupOn bool
 	// firstProbe 首轮 CheckAll 结束时关闭；probeStarted/probeDone 记它的起止（issue #340）。
@@ -318,6 +320,7 @@ func (m *Manager) commitLocked(d disk) error {
 			return err
 		}
 	}
+	m.rememberBindingChangesLocked(d.Bindings)
 	m.data = d
 	m.signal()
 	return nil
@@ -785,6 +788,7 @@ func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.closed = true
+	m.history.close()
 	for _, tr := range m.transports {
 		tr.CloseIdleConnections()
 	}
