@@ -434,14 +434,19 @@ func (m *Manager) Probe(ctx context.Context, id string) error {
 	client := &http.Client{Transport: tr}
 	resp, checkErr := client.Do(req)
 	message := ""
+	const authFailed = "proxy authentication failed (HTTP 407)"
 	if checkErr != nil {
 		message = "proxy connection failed"
-		if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(checkErr, errProxyAuth) {
+			message = authFailed
+		} else if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
 			message = "health check timed out"
 		}
 	} else {
 		_ = resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		if resp.StatusCode == http.StatusProxyAuthRequired {
+			message = authFailed
+		} else if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 			message = "health endpoint returned HTTP " + strconv.Itoa(resp.StatusCode)
 		}
 	}

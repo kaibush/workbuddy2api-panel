@@ -491,6 +491,18 @@ vm.runInContext(fs.readFileSync('fork_ext.js', 'utf8'), sandbox, { filename: 'fo
   assert.strictEqual(renderCount, 4, 'switching back to accounts view must sync updated proxyData');
   assert.ok(lastRenderedHTML.includes('2.2.2.2:3129') && !lastRenderedHTML.includes('proxy-binding-error'));
 
+  const selected = sandbox.proxyData.proxies[0];
+  selected.exit = { ip: '192.0.2.1' };
+  sandbox.go('accounts');
+  assert.strictEqual(renderCount, 5, 'exit IP alone must refresh account proxy labels');
+  selected.status = 'pending';
+  selected.last_error = 'proxy authentication failed (HTTP 407)';
+  sandbox.go('accounts');
+  assert.ok(lastRenderedHTML.includes('代理认证失败（HTTP 407）'));
+  selected.last_error = '';
+  sandbox.go('accounts');
+  assert.ok(lastRenderedHTML.includes('绑定代理待检测'));
+
   console.log('ACCOUNT_PROXY_SYNC_OK');
 })().catch(err => { console.error(err); process.exit(1); });
 `

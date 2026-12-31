@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,24 @@ func TestExitProbeRejectsInvalidAddresses(t *testing.T) {
 	for _, ip := range []string{"<html>", "192.0.2.1,192.0.2.2", "127.0.0.1", "::", "::ffff:10.0.0.1", "100.64.0.1", "fe80::1%eth0", "fc00::1"} {
 		if publicExitIP(ip) != "" {
 			t.Errorf("accepted %q", ip)
+		}
+	}
+}
+
+func TestExitProbeReportsProxyAuthFailure(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer proxy.Close()
+	m := testManager(t, "")
+	m.SetExitLookup(true)
+	id := addProxy(t, m, proxy.URL)
+	for _, scheme := range []string{"http", "https"} {
+		m.data.Settings.URL = scheme + "://health.invalid/"
+		probe(t, m, id)
+		p := m.Snapshot().Proxies[0]
+		if p.LastError != "proxy authentication failed (HTTP 407)" || !p.Exit.At.IsZero() {
+			t.Fatalf("%s: expected proxy authentication failure before exit lookup, got %+v", scheme, p)
 		}
 	}
 }

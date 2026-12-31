@@ -32,6 +32,10 @@ if (typeof refreshVisible === 'function') {
   if (typeof startPolling === 'function') startPolling();
 }
 
+function proxyAuthFailed(p) {
+  return p.enabled && p.last_error === 'proxy authentication failed (HTTP 407)';
+}
+
 if (typeof renderProxies === 'function') {
   const _forkOrigRenderProxies = renderProxies;
   renderProxies = function () {
@@ -40,9 +44,16 @@ if (typeof renderProxies === 'function') {
     const list = proxyData.proxies || [];
     const groups = typeof proxyGroups === 'function' ? proxyGroups(list) : [];
     const healthy = list.filter(p => p.status === 'healthy').length;
+    const known = list.filter(p => p.status === 'healthy' && p.exit?.ip).length;
+    const rejected = list.filter(proxyAuthFailed);
     const bound = list.reduce((sum, p) => sum + (Number(p.bound_count) || 0), 0);
     const regionPart = groups.length ? (' · ' + groups.length + ' 个地区') : '';
-    $('proxySummary').textContent = list.length + ' 个代理' + regionPart + ' · ' + healthy + ' 个可用 · ' + bound + ' 个账号绑定';
+    let summary = list.length + ' 个代理' + regionPart + ' · ' + healthy + ' 个可用，其中 ' + known + ' 个已识别出口 IP · ' + bound + ' 个账号绑定';
+    if (rejected.length) {
+      const affected = rejected.reduce((sum, p) => sum + (Number(p.bound_count) || 0), 0);
+      summary += ' · 最近检测有 ' + rejected.length + ' 个代理认证失败（HTTP 407），涉及 ' + affected + ' 个绑定账号';
+    }
+    $('proxySummary').textContent = summary;
     if (typeof enhanceProxyBatchUI === 'function') enhanceProxyBatchUI();
   };
 }
@@ -945,6 +956,7 @@ function proxyPoolAccountSig(pd) {
   if (!pd) return '';
   const proxies = (Array.isArray(pd.proxies) ? pd.proxies : []).map(p => [
     p.id || '', p.name || '', p.enabled ? 1 : 0, p.status || '', p.region_key || '', p.region_label || '',
+    p.exit?.ip || '', proxyAuthFailed(p),
   ]);
   return JSON.stringify([proxies, pd.bindings || {}, pd.realms || {}]);
 }
@@ -966,6 +978,11 @@ if (typeof accountProxyHTML === 'function') {
     if (!binding || binding.mode !== 'fixed') return html;
     const list = Array.isArray(proxyData.proxies) ? proxyData.proxies : [];
     const selected = list.find(p => p.id === binding.proxy_id);
+    if (selected && proxyAuthFailed(selected)) {
+      const error = '<span class="proxy-binding-error">代理认证失败（HTTP 407）</span>';
+      if (selected.status === 'healthy') return html.replace('</select>', '</select>' + error);
+      return html.replace('<span class="proxy-binding-error">绑定代理不可用</span>', error);
+    }
     if (selected && selected.enabled && selected.status === 'pending') {
       return html.replace(
         '<span class="proxy-binding-error">绑定代理不可用</span>',
