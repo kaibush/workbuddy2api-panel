@@ -405,7 +405,7 @@ type Config struct {
 		LoginBindProxy bool `json:"login_bind_proxy"`
 
 		// ProxyExitLookup 代理健康探测时经该代理查一次出口画像（国家 / 住宅或机房 / ISP，
-		// proxypool/intel.go），缺省 true，热生效。每个节点每 6 小时一次第三方请求（ip-api 免费档仅明文 HTTP）；
+		// proxypool/intel.go），缺省 true，热生效。ip-api 失败时经同一代理用 ipify 和 AWS 补探；
 		// 不想让代理节点访问第三方时显式写 false。
 		ProxyExitLookup bool `json:"proxy_exit_lookup"`
 		// SanitizeBrandScope 身份类规则（品牌词）作用域："identity" = 仅 system/developer（默认）；

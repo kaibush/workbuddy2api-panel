@@ -69,6 +69,7 @@ merge 提交只承载上游同步及必要兼容修复；新增 fork 功能和�
 | 前端扩展、脚本指纹与路由 | `internal/panel/fork_ext.js`、`fork_ext.go`；通过 `registerForkRoutes()` 接入 |
 | 账号详情、代理均衡、批量删除 | `internal/panel/account_detail.go`、`proxies_balance.go`、`proxies_batch_delete.go` 与 `internal/proxypool/` 独立实现 |
 | 换池复用出口 IP | `internal/proxypool/exit_history.go`、`balance_reuse_ip.go`，合并时保留 `pool.go` 的历史库字段、绑定提交及关闭调用和 `intel.go` 的探测记录调用 |
+| 自动补探出口 IP | `internal/proxypool/exit_probe.go`，保留 `intel.go` 的手动刷新和失败重试策略，以及 `transport.go` 的 `probeExit` 调用和探测完成后再写入尝试时间的逻辑 |
 
 尽量在这些文件中维护 fork 行为，避免扩大对上游 `app.js`、`index.html`、
 `config.go`、`main.go` 的修改面。已有接入点在同步时保留；上游提供等效能力后，
@@ -86,4 +87,4 @@ merge 提交只承载上游同步及必要兼容修复；新增 fork 功能和�
 
 SQLite 文件 `proxy-pool-exits.sqlite` 与 `proxy-pool.json` 同目录。备份和迁移时请同时保留这两个文件。表 `account_exits` 按 `(uid, ip)` 去重，`first_seen` 和 `last_seen` 为首次和最近记录的 Unix 纳秒时间。清池和解绑保留历史。账号详情只展示最近 10 个不同 IP，换池匹配使用全部历史，按账号和时间索引从新到旧检索，命中即停。
 
-合并后运行 `go test ./internal/proxypool ./internal/panel -run 'TestReuseIP|TestProxyBalanceAPI'`，检查升级后首次探测、清池、重启、按历史匹配和账号详情。前端入口由 `fork_ext.js` 的 `installProxyIPReuse()` 挂载到已有分配方式下拉框。
+合并后运行 `go test ./internal/proxypool ./internal/panel -run 'TestExitProbe|TestReuseIP|TestProxyBalanceAPI'`，检查升级后首次探测、失败补探、清池、重启、按历史匹配和账号详情。前端入口由 `fork_ext.js` 的 `installProxyIPReuse()` 挂载到已有分配方式下拉框。

@@ -425,9 +425,6 @@ func (m *Manager) Probe(ctx context.Context, id string) error {
 	lookupExit := m.exitDueLocked(id, time.Now())
 	m.checking[id] = true
 	delete(m.requested, id)
-	h := m.health[id]
-	h.attemptedAt = time.Now()
-	m.health[id] = h
 	m.mu.Unlock()
 
 	checkCtx, cancel := context.WithTimeout(ctx, time.Duration(settings.TimeoutSeconds)*time.Second)
@@ -448,14 +445,11 @@ func (m *Manager) Probe(ctx context.Context, id string) error {
 			message = "health endpoint returned HTTP " + strconv.Itoa(resp.StatusCode)
 		}
 	}
-	// 出口画像顺手刷新（过期才查，见 intel.go）。放在测速之后，且失败不影响健康判定：
-	// 一个查不到归属的代理照样能跑流量。用父 ctx 而不是 checkCtx——探测已经快把
-	// 那个超时用完了。
 	elapsed := time.Since(start)
-	// 出口画像顺手刷新（过期才查，见 intel.go）：还没打开、或这次探测本身就失败，都不查。
+	// 出口探测用父 ctx 和独立预算，耗时与结果都不计入健康判定。
 	var intel ExitInfo
 	if lookupExit && message == "" {
-		intel = fetchExitInfo(ctx, tr) // 经该节点自己的 transport：查到的才是这个节点的出口
+		intel = probeExit(ctx, tr)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -465,7 +459,9 @@ func (m *Manager) Probe(ctx context.Context, id string) error {
 		return nil
 	}
 	m.setExitLocked(id, intel)
-	h = m.health[id]
+	// 首轮探测超时取消时不推迟下一轮，让 Run 立即补齐未完成的节点。
+	h := m.health[id]
+	h.attemptedAt = start
 	h.checkedAt, h.latencyMS, h.lastError = time.Now(), elapsed.Milliseconds(), message
 	if message == "" {
 		h.failures = 0

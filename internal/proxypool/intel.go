@@ -11,8 +11,7 @@
 // 两条约束：
 //   - **经被描述的那个代理去查**：查询的意义就是「这个代理的出口是谁」，直连查到的永远是
 //     网关自己的 IP（每个节点都显示同一个地址），还把网关的真实 IP 报给了第三方；
-//   - 由 features.proxy_exit_lookup 控制（热生效，缺省开启）：每个节点每 6 小时一次
-//     第三方请求，不想让代理节点访问 ip-api 时显式写 false。
+//   - 由 features.proxy_exit_lookup 控制（热生效，缺省开启），包括 exit_probe.go 的 HTTPS 补探。
 //
 // 注意 ip-api 免费档只有明文 HTTP：请求经代理发出，代理运营方能看到、也能改这份回包。
 // 画像是启发式的观测数据，不参与健康判定或冷却；只有用户显式选择「按地区自动分配」
@@ -176,9 +175,7 @@ func classifyExit(raw []byte, now time.Time) ExitInfo {
 
 // fetchExitInfo 经被描述的那个节点自己的 transport 查一次出口画像。
 //
-// 查询失败也写 At（空字段 + 时间戳）：否则每次健康探测都会重查一次，网络不通的部署
-// 上就是每个号每个周期一次 DNS 超时。代价是一次抖动会让画像空 6 小时——画像空只影响
-// 观测，不影响选号。
+// 失败也写 At，调用方会尝试 HTTPS 补探。
 func fetchExitInfo(ctx context.Context, tr http.RoundTripper) ExitInfo {
 	now := time.Now()
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -216,9 +213,19 @@ func (m *Manager) SetExitLookup(on bool) {
 	m.exitLookupOn = on
 }
 
-// exitDueLocked 该节点是否该查画像：开关打开且画像过期。调用方持 m.mu。
+// 手动检测强制刷新；全部查询失败时只限频一分钟，之后随健康检测重试。
 func (m *Manager) exitDueLocked(id string, now time.Time) bool {
-	return m.exitLookupOn && !m.exit[id].fresh(now)
+	if !m.exitLookupOn {
+		return false
+	}
+	if m.requested[id] {
+		return true
+	}
+	info := m.exit[id]
+	if info.IP == "" {
+		return now.Sub(info.At) >= time.Minute
+	}
+	return !info.fresh(now)
 }
 
 // setExitLocked 写入新画像（调用方持 m.mu）；出口 IP 变化时打一行日志——换出口是

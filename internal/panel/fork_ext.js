@@ -218,7 +218,7 @@ function installProxyIPReuse() {
   const note = document.createElement('div');
   note.className = 'note';
   note.id = 'proxyReuseIPNote';
-  note.textContent = '请等新池出口 IP 探测完成后再预览。按账号从最近用过的 IP 开始匹配，找不到时保留健康绑定或按负载分配，节点间的账号数可能不均。';
+  note.textContent = '请等新池出口 IP 探测完成后再预览。按账号从最近用过的 IP 开始匹配，找不到时保留健康绑定或按负载分配，节点间的账号数可能不均。点击「检测」可立即刷新该节点的出口 IP。';
   note.hidden = strategy.value !== 'reuse_ip';
   result.before(note);
   strategy.addEventListener('change', () => {
